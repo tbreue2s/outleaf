@@ -3,9 +3,10 @@
   import MapManagerModal from './components/MapManagerModal.svelte';
   import MindmapCanvas from './components/MindmapCanvas.svelte';
   import NewMapModal from './components/NewMapModal.svelte';
+  import SaveFileModal from './components/SaveFileModal.svelte';
   import SubtreeImportModal from './components/SubtreeImportModal.svelte';
   import { copyTextToClipboard } from './lib/clipboard';
-  import { exportSubtreeAsMarkdown } from './lib/parser';
+  import { exportSubtreeAsMarkdown, parseMarkdown } from './lib/parser';
   import {
     createMapId,
     createSampleMindmap,
@@ -16,7 +17,7 @@
     appendChildrenToNode,
     cloneTree,
     collapseAllNodes,
-    expandSubtreeRecursive,
+    collapseSubtreeRecursive,
     findNodeById,
     toggleNodeCollapsed,
   } from './lib/tree';
@@ -28,8 +29,11 @@
   let activeMapId: string | null = $state(initial.activeMapId);
 
   let canvasRef: MindmapCanvas | undefined = $state();
+  let fileInputRef: HTMLInputElement | undefined = $state();
   let showNewMapModal = $state(false);
   let showMapManager = $state(false);
+  let showFileMenu = $state(false);
+  let showSaveModal = $state(false);
   let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
 
@@ -79,8 +83,106 @@
     }
   }
 
-  function handleExpandSubtree(nodeId: string) {
-    updateActiveRoot((root) => expandSubtreeRecursive(root, nodeId));
+  function handleCollapseSubtree(nodeId: string) {
+    updateActiveRoot((root) => collapseSubtreeRecursive(root, nodeId));
+    void canvasRef?.centerOnNode(nodeId);
+  }
+
+  function sanitizeFilename(name: string): string {
+    const cleaned = name
+      .trim()
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
+      .replace(/\s+/g, '-');
+    return `${cleaned || 'outleaf-mindmap'}.md`;
+  }
+
+  function triggerBlobDownload(content: string, filename: string) {
+    const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleSaveLocalFile() {
+    if (!activeMap) return;
+    showFileMenu = false;
+    const content = exportSubtreeAsMarkdown(activeMap.root);
+    const suggestedName = sanitizeFilename(activeMap.title);
+
+    const picker = (
+      window as unknown as {
+        showSaveFilePicker?: (opts?: {
+          suggestedName?: string;
+          types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+        }) => Promise<{
+          createWritable: () => Promise<{
+            write: (data: string) => Promise<void>;
+            close: () => Promise<void>;
+          }>;
+        }>;
+      }
+    ).showSaveFilePicker;
+
+    if (typeof picker === 'function') {
+      try {
+        const handle = await picker({
+          suggestedName,
+          types: [
+            {
+              description: 'Markdown-Datei',
+              accept: { 'text/markdown': ['.md', '.markdown', '.txt'] },
+            },
+          ],
+        });
+        const writable = await handle.createWritable();
+        await writable.write(content);
+        await writable.close();
+        showToast('Datei lokal gespeichert');
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fallback to custom filename dialog
+      }
+    }
+
+    showSaveModal = true;
+  }
+
+  function handleSaveFromModal(filename: string) {
+    if (!activeMap) return;
+    const content = exportSubtreeAsMarkdown(activeMap.root);
+    triggerBlobDownload(content, filename);
+    showSaveModal = false;
+    showToast(`Gespeichert als ${filename}`);
+  }
+
+  function handleOpenLocalFileClick() {
+    showFileMenu = false;
+    fileInputRef?.click();
+  }
+
+  async function handleFileSelected(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const fallbackTitle = file.name.replace(/\.(md|markdown|txt)$/i, '').trim() || 'Neue Mindmap';
+      const parsed = parseMarkdown(text, fallbackTitle);
+      handleCreateMap(parsed);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Datei konnte nicht geöffnet werden.';
+      showToast(msg);
+    }
   }
 
   function handleCollapseAll() {
@@ -214,6 +316,15 @@
       </button>
       <button
         type="button"
+        class="tool-btn"
+        onclick={() => (showFileMenu = true)}
+        title="Datei speichern oder öffnen"
+        aria-label="Datei speichern oder öffnen"
+      >
+        💾
+      </button>
+      <button
+        type="button"
         class="tool-btn primary"
         onclick={() => (showNewMapModal = true)}
         title="Neue Mindmap aus Markdown"
@@ -224,6 +335,14 @@
     </div>
   </header>
 
+  <input
+    bind:this={fileInputRef}
+    type="file"
+    accept=".md,.markdown,.txt,text/markdown,text/plain"
+    class="sr-only-file-input"
+    onchange={handleFileSelected}
+  />
+
   <main class="main-area">
     {#if activeMap}
       {#key activeMap.id}
@@ -231,7 +350,7 @@
           bind:this={canvasRef}
           root={activeMap.root}
           onToggleNode={handleToggleNode}
-          onExpandSubtree={handleExpandSubtree}
+          onCollapseSubtree={handleCollapseSubtree}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
         />
       {/key}
@@ -287,6 +406,62 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if showFileMenu}
+    <div
+      class="modal-backdrop"
+      role="presentation"
+      onclick={() => (showFileMenu = false)}
+    >
+      <div
+        class="modal-card action-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="file-sheet-title"
+        tabindex="-1"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={(e) => e.key === 'Escape' && (showFileMenu = false)}
+      >
+        <div class="modal-header">
+          <h2 id="file-sheet-title">Datei</h2>
+          <button
+            type="button"
+            class="icon-close-btn"
+            aria-label="Schließen"
+            onclick={() => (showFileMenu = false)}
+          >
+            ✕
+          </button>
+        </div>
+        <div class="modal-body">
+          <button
+            type="button"
+            class="sheet-action-btn"
+            onclick={handleSaveLocalFile}
+          >
+            <span>Lokal speichern (.md)</span>
+            <span class="sheet-sub">Aktuelle Mindmap als Markdown-Datei sichern</span>
+          </button>
+          <button
+            type="button"
+            class="sheet-action-btn"
+            onclick={handleOpenLocalFileClick}
+          >
+            <span>Lokale Datei öffnen</span>
+            <span class="sheet-sub">Markdown-Datei (.md / .txt) laden</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if showSaveModal && activeMap}
+    <SaveFileModal
+      defaultFilename={sanitizeFilename(activeMap.title)}
+      onClose={() => (showSaveModal = false)}
+      onSave={handleSaveFromModal}
+    />
   {/if}
 
   {#if showNewMapModal}
@@ -421,6 +596,14 @@
     flex: 1;
     min-height: 0;
     display: flex;
+  }
+
+  .sr-only-file-input {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .action-sheet {

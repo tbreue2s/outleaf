@@ -8,6 +8,7 @@ import {
 import {
   appendChildrenToNode,
   collapseAllNodes,
+  collapseSubtreeRecursive,
   expandSubtreeRecursive,
   getNodeDepth,
   toggleNodeCollapsed,
@@ -265,5 +266,21 @@ describe('Collapse / Expand State & Preservation', () => {
     expect(root.children[0].children[0].children[0].collapsed).toBe(false);
     expect(root.children[0].children[1].collapsed).toBe(false);
     expect(root.children[0].children[1].children[0].collapsed).toBe(false);
+
+    // Long-press collapse on Branch A -> recursively collapses entire subtree without remembering state
+    root = toggleNodeCollapsed(root, root.id); // open root
+    root = collapseSubtreeRecursive(root, branchAId);
+    expect(root.collapsed).toBe(false);
+    expect(root.children[0].collapsed).toBe(true);
+    expect(root.children[0].children[0].collapsed).toBe(true);
+    expect(root.children[0].children[0].children[0].collapsed).toBe(true);
+    expect(root.children[0].children[1].collapsed).toBe(true);
+    expect(root.children[0].children[1].children[0].collapsed).toBe(true);
+
+    // Re-opening Branch A with short tap shows its children collapsed (state was not remembered)
+    root = toggleNodeCollapsed(root, branchAId);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(true);
+    expect(root.children[0].children[1].collapsed).toBe(true);
   });
 });

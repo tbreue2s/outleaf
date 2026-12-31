@@ -73,6 +73,25 @@ export function toggleNodeCollapsed(root: TreeNode, nodeId: string): TreeNode {
 }
 
 /**
+ * Recursively collapses the target node and all of its descendants (`collapsed = true`),
+ * discarding any previous open/collapsed state inside that branch.
+ */
+export function collapseSubtreeRecursive(root: TreeNode, nodeId: string): TreeNode {
+  if (root.id === nodeId) {
+    return setSubtreeCollapsed(root, true);
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const updated = collapseSubtreeRecursive(child, nodeId);
+    if (updated !== child) {
+      changed = true;
+    }
+    return updated;
+  });
+  return changed ? { ...root, children } : root;
+}
+
+/**
  * Recursively expands the target node and all of its descendants (`collapsed = false`).
  */
 export function expandSubtreeRecursive(root: TreeNode, nodeId: string): TreeNode {

@@ -1,0 +1,489 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { computeTreeLayout, type NodeSize } from '../lib/layout';
+  import type { TreeNode } from '../lib/types';
+
+  interface Props {
+    root: TreeNode;
+    onToggleNode: (nodeId: string) => void;
+    onExpandSubtree: (nodeId: string) => void;
+    onOpenNodeMenu: (node: TreeNode) => void;
+  }
+
+  let { root, onToggleNode, onExpandSubtree, onOpenNodeMenu }: Props = $props();
+
+  const MIN_SCALE = 0.25;
+  const MAX_SCALE = 2.5;
+  const LONG_PRESS_MS = 500;
+  const MOVE_THRESHOLD_PX = 8;
+
+  let containerEl: HTMLDivElement | undefined = $state();
+  let panX = $state(32);
+  let panY = $state(180);
+  let scale = $state(1);
+
+  let sizeVersion = $state(0);
+  const sizeMap = new Map<string, NodeSize>();
+
+  const layout = $derived.by(() => {
+    void sizeVersion;
+    return computeTreeLayout(root, sizeMap);
+  });
+
+  // Pointer tracking for 1-finger pan, 2-finger pinch-to-zoom, and long-press
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let lastPinchDist = 0;
+  let lastPinchMid: { x: number; y: number } | null = null;
+
+  let pressState: {
+    pointerId: number;
+    nodeId: string | null;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    longPressTriggered: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+
+  function clearLongPressTimer() {
+    if (pressState?.timer) {
+      clearTimeout(pressState.timer);
+      pressState.timer = null;
+    }
+  }
+
+  function clampScale(s: number): number {
+    return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+  }
+
+  function getPointerPairMetrics() {
+    const pts = Array.from(activePointers.values());
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    return {
+      dist: Math.hypot(dx, dy),
+      mid: {
+        x: (pts[0].x + pts[1].x) / 2,
+        y: (pts[0].y + pts[1].y) / 2,
+      },
+    };
+  }
+
+  function handleCanvasPointerDown(e: PointerEvent) {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2) {
+      // Cancel any pending tap / long-press when 2nd finger lands
+      clearLongPressTimer();
+      if (pressState) {
+        pressState.moved = true;
+      }
+      const metrics = getPointerPairMetrics();
+      lastPinchDist = metrics.dist;
+      lastPinchMid = metrics.mid;
+      return;
+    }
+
+    if (activePointers.size === 1) {
+      const target = e.target as HTMLElement | null;
+      const nodeEl = target?.closest<HTMLElement>('[data-node-id]');
+      const isMenuBtn = Boolean(target?.closest('[data-node-menu]'));
+
+      if (isMenuBtn) {
+        return;
+      }
+
+      const nodeId = nodeEl?.dataset.nodeId ?? null;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+
+      if (nodeId) {
+        timer = setTimeout(() => {
+          if (pressState && pressState.pointerId === e.pointerId && !pressState.moved) {
+            pressState.longPressTriggered = true;
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+              navigator.vibrate(15);
+            }
+            onExpandSubtree(nodeId);
+          }
+        }, LONG_PRESS_MS);
+      }
+
+      pressState = {
+        pointerId: e.pointerId,
+        nodeId,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        longPressTriggered: false,
+        timer,
+      };
+    }
+  }
+
+  function handleCanvasPointerMove(e: PointerEvent) {
+    const prev = activePointers.get(e.pointerId);
+    if (!prev) return;
+
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2 && lastPinchMid && containerEl) {
+      const metrics = getPointerPairMetrics();
+      if (lastPinchDist > 0) {
+        const rect = containerEl.getBoundingClientRect();
+        const factor = metrics.dist / lastPinchDist;
+        const nextScale = clampScale(scale * factor);
+        const ratio = nextScale / scale;
+
+        const midLocalX = metrics.mid.x - rect.left;
+        const midLocalY = metrics.mid.y - rect.top;
+        const midDeltaX = metrics.mid.x - lastPinchMid.x;
+        const midDeltaY = metrics.mid.y - lastPinchMid.y;
+
+        panX = midLocalX - (midLocalX - panX) * ratio + midDeltaX;
+        panY = midLocalY - (midLocalY - panY) * ratio + midDeltaY;
+        scale = nextScale;
+      }
+      lastPinchDist = metrics.dist;
+      lastPinchMid = metrics.mid;
+      return;
+    }
+
+    if (activePointers.size === 1) {
+      if (pressState && pressState.pointerId === e.pointerId) {
+        const distFromStart = Math.hypot(
+          e.clientX - pressState.startX,
+          e.clientY - pressState.startY,
+        );
+        if (distFromStart > MOVE_THRESHOLD_PX) {
+          pressState.moved = true;
+          clearLongPressTimer();
+        }
+      }
+
+      if (!pressState || pressState.moved || !pressState.nodeId) {
+        panX += dx;
+        panY += dy;
+      }
+    }
+  }
+
+  function handleCanvasPointerUp(e: PointerEvent) {
+    activePointers.delete(e.pointerId);
+
+    if (activePointers.size < 2) {
+      lastPinchDist = 0;
+      lastPinchMid = null;
+    }
+
+    if (pressState && pressState.pointerId === e.pointerId) {
+      clearLongPressTimer();
+      if (
+        pressState.nodeId &&
+        !pressState.moved &&
+        !pressState.longPressTriggered &&
+        activePointers.size === 0
+      ) {
+        onToggleNode(pressState.nodeId);
+      }
+      pressState = null;
+    }
+  }
+
+  function handleWheel(e: WheelEvent) {
+    e.preventDefault();
+    if (!containerEl) return;
+    const rect = containerEl.getBoundingClientRect();
+    const pointerX = e.clientX - rect.left;
+    const pointerY = e.clientY - rect.top;
+
+    const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
+    const nextScale = clampScale(scale * zoomFactor);
+    const ratio = nextScale / scale;
+
+    panX = pointerX - (pointerX - panX) * ratio;
+    panY = pointerY - (pointerY - panY) * ratio;
+    scale = nextScale;
+  }
+
+  export async function fitToView() {
+    await tick();
+    if (!containerEl) return;
+    const rect = containerEl.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    const padX = 24;
+    const padY = 24;
+    const availW = Math.max(100, rect.width - padX * 2);
+    const availH = Math.max(100, rect.height - padY * 2);
+
+    const b = layout.bounds;
+    const targetScale = clampScale(
+      Math.min(1.1, availW / Math.max(1, b.width), availH / Math.max(1, b.height)),
+    );
+
+    scale = targetScale;
+    panX = padX - b.minX * targetScale + (availW - b.width * targetScale) / 2;
+    panY = padY - b.minY * targetScale + (availH - b.height * targetScale) / 2;
+  }
+
+  function attachMeasureNode(nodeId: string) {
+    return (el: HTMLElement) => {
+      const update = () => {
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        if (w > 0 && h > 0) {
+          const prev = sizeMap.get(nodeId);
+          if (!prev || Math.abs(prev.width - w) > 1 || Math.abs(prev.height - h) > 1) {
+            sizeMap.set(nodeId, { width: w, height: h });
+            sizeVersion += 1;
+          }
+        }
+      };
+
+      const ro = new ResizeObserver(update);
+      ro.observe(el);
+      requestAnimationFrame(update);
+
+      return () => {
+        ro.disconnect();
+      };
+    };
+  }
+
+  onMount(() => {
+    void fitToView();
+  });
+</script>
+
+<div
+  bind:this={containerEl}
+  class="canvas-viewport"
+  role="application"
+  aria-label="Mindmap-Arbeitsfläche"
+  onpointerdown={handleCanvasPointerDown}
+  onpointermove={handleCanvasPointerMove}
+  onpointerup={handleCanvasPointerUp}
+  onpointercancel={handleCanvasPointerUp}
+  onwheel={handleWheel}
+  oncontextmenu={(e) => e.preventDefault()}
+>
+  <div
+    class="canvas-world"
+    style="transform: translate3d({panX}px, {panY}px, 0) scale({scale});"
+  >
+    <svg class="edges-layer" aria-hidden="true">
+      {#each layout.edges as edge (edge.id)}
+        <path
+          d={edge.path}
+          fill="none"
+          stroke={edge.color}
+          stroke-width="2.2"
+          stroke-opacity="0.65"
+          stroke-linecap="round"
+        />
+      {/each}
+    </svg>
+
+    {#each layout.nodes as item (item.node.id)}
+      <div
+        {@attach attachMeasureNode(item.node.id)}
+        data-node-id={item.node.id}
+        class={[
+          'mindmap-node',
+          item.depth === 0 && 'is-root',
+          item.node.children.length > 0 && 'has-children',
+        ]}
+        style="transform: translate3d({item.x}px, {item.y}px, 0); --accent: {item.color};"
+      >
+        <div class="node-content">
+          <span class="node-text">{item.node.text}</span>
+          {#if item.hiddenCount > 0}
+            <span
+              class="node-badge"
+              title="{item.hiddenCount} eingeklappte Unterknoten"
+            >
+              +{item.hiddenCount}
+            </span>
+          {/if}
+        </div>
+        <button
+          type="button"
+          data-node-menu="true"
+          class="node-menu-btn"
+          aria-label="Aktionen für {item.node.text}"
+          onclick={(e) => {
+            e.stopPropagation();
+            onOpenNodeMenu(item.node);
+          }}
+          onpointerdown={(e) => e.stopPropagation()}
+        >
+          ⋯
+        </button>
+      </div>
+    {/each}
+  </div>
+
+  <div class="gesture-hint">
+    Tippen: Auf/Zu · Gedrückt halten: Ast öffnen · 2 Finger: Zoom
+  </div>
+</div>
+
+<style>
+  .canvas-viewport {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    background-color: #f8fafc;
+    background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+    background-size: 22px 22px;
+    cursor: grab;
+  }
+
+  .canvas-viewport:active {
+    cursor: grabbing;
+  }
+
+  .canvas-world {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+
+  .edges-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .mindmap-node {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 48px;
+    max-width: 270px;
+    padding: 6px 4px 6px 14px;
+    border-radius: 14px;
+    background: #ffffff;
+    border: 2px solid var(--accent);
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
+    color: #0f172a;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transition: box-shadow 0.15s ease;
+  }
+
+  .mindmap-node.is-root {
+    background: var(--accent);
+    color: #ffffff;
+    font-weight: 600;
+    box-shadow: 0 4px 14px rgba(15, 118, 110, 0.25);
+  }
+
+  .mindmap-node:active {
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  }
+
+  .node-content {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .node-text {
+    font-size: 15px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .node-badge {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    background: color-mix(in srgb, var(--accent) 14%, #ffffff);
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+
+  .mindmap-node.is-root .node-badge {
+    background: rgba(255, 255, 255, 0.22);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.45);
+  }
+
+  .node-menu-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    margin: -6px -4px -6px 0;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    border-radius: 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .mindmap-node.is-root .node-menu-btn {
+    color: rgba(255, 255, 255, 0.9);
+  }
+
+  .node-menu-btn:hover {
+    background: rgba(15, 23, 42, 0.06);
+  }
+
+  .mindmap-node.is-root .node-menu-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .gesture-hint {
+    position: absolute;
+    left: 50%;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid #e2e8f0;
+    color: #475569;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    backdrop-filter: blur(6px);
+  }
+</style>

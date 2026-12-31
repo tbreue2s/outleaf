@@ -1,0 +1,269 @@
+import { describe, expect, it } from 'vitest';
+import {
+  exportSubtreeAsMarkdown,
+  inspectSubtreePaste,
+  parseMarkdown,
+  resolveSubtreeImport,
+} from '../src/lib/parser';
+import {
+  appendChildrenToNode,
+  collapseAllNodes,
+  expandSubtreeRecursive,
+  getNodeDepth,
+  toggleNodeCollapsed,
+} from '../src/lib/tree';
+import type { TreeNode } from '../src/lib/types';
+
+describe('Markdown Outliner Parser', () => {
+  it('parses root without # and nested 2-space hierarchy with all nodes initially collapsed', () => {
+    const md = `Elektroauto-Vergleich
+- Aktiv
+  - Skoda Elroq
+    - Länge: 4,49 m
+  - VW ID.3
+- Aussortiert
+  - VW e-Golf`;
+
+    const res = parseMarkdown(md);
+    expect(res.hasExplicitRoot).toBe(true);
+    expect(res.root.text).toBe('Elektroauto-Vergleich');
+    expect(res.root.collapsed).toBe(true);
+    expect(res.nodeCount).toBe(7);
+    expect(res.warnings).toHaveLength(0);
+
+    const aktiv = res.root.children[0];
+    expect(aktiv.text).toBe('Aktiv');
+    expect(aktiv.collapsed).toBe(true);
+    expect(aktiv.children[0].text).toBe('Skoda Elroq');
+    expect(aktiv.children[0].children[0].text).toBe('Länge: 4,49 m');
+    expect(aktiv.children[0].children[0].collapsed).toBe(true);
+  });
+
+  it('strips optional leading # from root title and ignores code fences and blank lines', () => {
+    const md = `\`\`\`markdown
+# Elektroauto-Vergleich
+
+- Aktiv
+  - Skoda Elroq
+
+\`\`\``;
+
+    const res = parseMarkdown(md);
+    expect(res.hasExplicitRoot).toBe(true);
+    expect(res.root.text).toBe('Elektroauto-Vergleich');
+    expect(res.root.children).toHaveLength(1);
+    expect(res.root.children[0].children[0].text).toBe('Skoda Elroq');
+  });
+
+  it('uses fallbackTitle when first line starts with a bullet', () => {
+    const md = `- Punkt A
+  - Unterpunkt A1
+- Punkt B`;
+
+    const res = parseMarkdown(md, 'Meine Liste');
+    expect(res.hasExplicitRoot).toBe(false);
+    expect(res.root.text).toBe('Meine Liste');
+    expect(res.root.children).toHaveLength(2);
+    expect(res.root.children[0].children[0].text).toBe('Unterpunkt A1');
+  });
+
+  it('converts tabs to 2 spaces and normalizes consistent 4-space indentation', () => {
+    const mdTabs = `Root
+- A
+\t- B
+\t\t- C`;
+    const resTabs = parseMarkdown(mdTabs);
+    expect(resTabs.root.children[0].children[0].children[0].text).toBe('C');
+
+    const mdFourSpaces = `Root
+- Ebene 1
+    - Ebene 2
+        - Ebene 3`;
+    const resFour = parseMarkdown(mdFourSpaces);
+    expect(resFour.warnings).toHaveLength(0);
+    expect(resFour.root.children[0].text).toBe('Ebene 1');
+    expect(resFour.root.children[0].children[0].text).toBe('Ebene 2');
+    expect(resFour.root.children[0].children[0].children[0].text).toBe('Ebene 3');
+  });
+
+  it('safely handles hyphens in text, negative numbers (-10 °C), and --- separators', () => {
+    const md = `E-Auto - Vergleich
+- Reichweite bei -10 °C
+  - E-Auto - Vergleich im Winter
+---
+- -10 °C Testfahrt`;
+
+    const res = parseMarkdown(md);
+    expect(res.root.text).toBe('E-Auto - Vergleich');
+    expect(res.root.children).toHaveLength(2);
+    expect(res.root.children[0].text).toBe('Reichweite bei -10 °C');
+    expect(res.root.children[0].children[0].text).toBe('E-Auto - Vergleich im Winter');
+    expect(res.root.children[1].text).toBe('-10 °C Testfahrt');
+    expect(res.warnings).toHaveLength(0);
+  });
+
+  it('attaches level jumps fault-tolerantly under last valid parent with a warning', () => {
+    const md = `Root
+- Ebene 1
+    - Direkt Ebene 3
+      - Ebene 4 unter Ebene 3`;
+
+    const res = parseMarkdown(md);
+    expect(res.warnings.length).toBeGreaterThanOrEqual(1);
+    expect(res.root.children[0].text).toBe('Ebene 1');
+    expect(res.root.children[0].children[0].text).toBe('Direkt Ebene 3');
+    expect(res.root.children[0].children[0].children[0].text).toBe('Ebene 4 unter Ebene 3');
+  });
+
+  it('throws clear errors on empty or unreadable input', () => {
+    expect(() => parseMarkdown('')).toThrow();
+    expect(() => parseMarkdown('   \n  \n```markdown\n```')).toThrow();
+    expect(() => parseMarkdown('---')).toThrow();
+  });
+});
+
+describe('Relative Subtree Import', () => {
+  it('appends imported bullets at depth 4 -> depth 5 and 6 while preserving existing children', () => {
+    const base = parseMarkdown(`Root
+- L1
+  - L2
+    - L3
+      - L4
+        - Existing L5`);
+
+    const l4Node = base.root.children[0].children[0].children[0].children[0];
+    expect(getNodeDepth(base.root, l4Node.id)).toBe(4);
+
+    const inspection = inspectSubtreePaste(`- New L5
+  - New L6`);
+    expect(inspection.kind).toBe('bullets');
+
+    const newNodes = resolveSubtreeImport(inspection);
+    const updatedRoot = appendChildrenToNode(base.root, l4Node.id, newNodes);
+
+    const updatedL4 = updatedRoot.children[0].children[0].children[0].children[0];
+    expect(updatedL4.collapsed).toBe(false);
+    expect(updatedL4.children).toHaveLength(2);
+    expect(updatedL4.children[0].text).toBe('Existing L5');
+    expect(updatedL4.children[1].text).toBe('New L5');
+    expect(updatedL4.children[1].children[0].text).toBe('New L6');
+    expect(getNodeDepth(updatedRoot, updatedL4.children[1].id)).toBe(5);
+    expect(getNodeDepth(updatedRoot, updatedL4.children[1].children[0].id)).toBe(6);
+  });
+
+  it('handles heading-with-bullets for both pop-up choices and heading-only special case', () => {
+    const pastedWithHeading = `Skoda Elroq
+- Länge: 4,49 m
+  - Kofferraum: 470 l
+- Preis: ab 33.900 €`;
+
+    const inspection = inspectSubtreePaste(pastedWithHeading);
+    expect(inspection.kind).toBe('heading-with-bullets');
+    if (inspection.kind !== 'heading-with-bullets') throw new Error('unexpected kind');
+
+    expect(inspection.headingText).toBe('Skoda Elroq');
+    expect(inspection.firstBulletText).toBe('Länge: 4,49 m');
+
+    const wrapped = resolveSubtreeImport(inspection, 'wrap-heading');
+    expect(wrapped).toHaveLength(1);
+    expect(wrapped[0].text).toBe('Skoda Elroq');
+    expect(wrapped[0].children).toHaveLength(2);
+    expect(wrapped[0].children[0].children[0].text).toBe('Kofferraum: 470 l');
+
+    const skipped = resolveSubtreeImport(inspection, 'skip-heading');
+    expect(skipped).toHaveLength(2);
+    expect(skipped[0].text).toBe('Länge: 4,49 m');
+    expect(skipped[1].text).toBe('Preis: ab 33.900 €');
+
+    const headingOnly = inspectSubtreePaste('# Nur eine Überschrift');
+    expect(headingOnly.kind).toBe('heading-only');
+    const singleChild = resolveSubtreeImport(headingOnly);
+    expect(singleChild).toHaveLength(1);
+    expect(singleChild[0].text).toBe('Nur eine Überschrift');
+    expect(singleChild[0].children).toHaveLength(0);
+  });
+});
+
+describe('Relative Markdown Export & Roundtrip', () => {
+  it('exports root and depth-4 subtree as relative root without fold metadata and roundtrips cleanly', () => {
+    const md = `Root
+- L1
+  - L2
+    - L3
+      - L4 Target
+        - Child A
+          - Grandchild A1
+        - Child B`;
+
+    const parsed = parseMarkdown(md);
+    const rootExport = exportSubtreeAsMarkdown(parsed.root);
+    expect(rootExport).toBe(md);
+
+    const l4Node = parsed.root.children[0].children[0].children[0].children[0];
+    expect(getNodeDepth(parsed.root, l4Node.id)).toBe(4);
+
+    const l4Export = exportSubtreeAsMarkdown(l4Node);
+    expect(l4Export).toBe(`L4 Target
+- Child A
+  - Grandchild A1
+- Child B`);
+
+    const roundtripped = parseMarkdown(l4Export);
+    expect(roundtripped.root.text).toBe('L4 Target');
+    expect(roundtripped.root.children).toHaveLength(2);
+    expect(roundtripped.root.children[0].text).toBe('Child A');
+    expect(roundtripped.root.children[0].children[0].text).toBe('Grandchild A1');
+    expect(roundtripped.root.children[1].text).toBe('Child B');
+  });
+});
+
+describe('Collapse / Expand State & Preservation', () => {
+  it('preserves descendant collapsed states on short toggle and recursively expands on long-press', () => {
+    const parsed = parseMarkdown(`Root
+- Branch A
+  - Leaf A1
+    - Deep A1a
+  - Leaf A2
+    - Deep A2a`);
+
+    let root: TreeNode = parsed.root;
+    const branchAId = root.children[0].id;
+    const leafA1Id = root.children[0].children[0].id;
+
+    // Open Root, Branch A, and Leaf A1; keep Leaf A2 collapsed
+    root = toggleNodeCollapsed(root, root.id);
+    root = toggleNodeCollapsed(root, branchAId);
+    root = toggleNodeCollapsed(root, leafA1Id);
+
+    expect(root.collapsed).toBe(false);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[1].collapsed).toBe(true);
+
+    // Collapse Root with short tap -> only Root's flag flips
+    root = toggleNodeCollapsed(root, root.id);
+    expect(root.collapsed).toBe(true);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[1].collapsed).toBe(true);
+
+    // Re-open Root -> exact previous descendant states are restored
+    root = toggleNodeCollapsed(root, root.id);
+    expect(root.collapsed).toBe(false);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[1].collapsed).toBe(true);
+
+    // Collapse everything, then long-press expand Branch A recursively
+    root = collapseAllNodes(root);
+    expect(root.collapsed).toBe(true);
+    expect(root.children[0].collapsed).toBe(true);
+
+    root = expandSubtreeRecursive(root, branchAId);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[1].collapsed).toBe(false);
+    expect(root.children[0].children[1].children[0].collapsed).toBe(false);
+  });
+});

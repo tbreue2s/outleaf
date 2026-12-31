@@ -1,0 +1,133 @@
+import type { TreeNode } from './types';
+
+export function cloneTree(node: TreeNode): TreeNode {
+  return {
+    id: node.id,
+    text: node.text,
+    collapsed: node.collapsed,
+    children: node.children.map(cloneTree),
+  };
+}
+
+export function findNodeById(node: TreeNode, id: string): TreeNode | null {
+  if (node.id === id) {
+    return node;
+  }
+  for (const child of node.children) {
+    const found = findNodeById(child, id);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+export function getNodeDepth(root: TreeNode, id: string, currentDepth = 0): number {
+  if (root.id === id) {
+    return currentDepth;
+  }
+  for (const child of root.children) {
+    const depth = getNodeDepth(child, id, currentDepth + 1);
+    if (depth !== -1) {
+      return depth;
+    }
+  }
+  return -1;
+}
+
+export function countDescendants(node: TreeNode): number {
+  let count = 0;
+  for (const child of node.children) {
+    count += 1 + countDescendants(child);
+  }
+  return count;
+}
+
+export function countAllNodes(node: TreeNode): number {
+  return 1 + countDescendants(node);
+}
+
+/**
+ * Toggles only the target node's own `collapsed` flag.
+ * All descendant `collapsed` states remain untouched so re-expanding restores them.
+ */
+export function toggleNodeCollapsed(root: TreeNode, nodeId: string): TreeNode {
+  if (root.id === nodeId) {
+    if (root.children.length === 0) {
+      return root;
+    }
+    return {
+      ...root,
+      collapsed: !root.collapsed,
+    };
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const updated = toggleNodeCollapsed(child, nodeId);
+    if (updated !== child) {
+      changed = true;
+    }
+    return updated;
+  });
+  return changed ? { ...root, children } : root;
+}
+
+/**
+ * Recursively expands the target node and all of its descendants (`collapsed = false`).
+ */
+export function expandSubtreeRecursive(root: TreeNode, nodeId: string): TreeNode {
+  if (root.id === nodeId) {
+    return setSubtreeCollapsed(root, false);
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const updated = expandSubtreeRecursive(child, nodeId);
+    if (updated !== child) {
+      changed = true;
+    }
+    return updated;
+  });
+  return changed ? { ...root, children } : root;
+}
+
+export function setSubtreeCollapsed(node: TreeNode, collapsed: boolean): TreeNode {
+  return {
+    ...node,
+    collapsed,
+    children: node.children.map((child) => setSubtreeCollapsed(child, collapsed)),
+  };
+}
+
+export function collapseAllNodes(root: TreeNode): TreeNode {
+  return setSubtreeCollapsed(root, true);
+}
+
+/**
+ * Appends new child nodes to the end of `targetId.children` and opens `targetId`
+ * so the newly added nodes are immediately visible. Existing children are preserved.
+ */
+export function appendChildrenToNode(
+  root: TreeNode,
+  targetId: string,
+  newChildren: TreeNode[],
+): TreeNode {
+  if (newChildren.length === 0) {
+    return root;
+  }
+  if (root.id === targetId) {
+    return {
+      ...root,
+      collapsed: false,
+      children: [...root.children, ...newChildren],
+    };
+  }
+  let changed = false;
+  const children = root.children.map((child) => {
+    const updated = appendChildrenToNode(child, targetId, newChildren);
+    if (updated !== child) {
+      changed = true;
+    }
+    return updated;
+  });
+  return changed ? { ...root, children } : root;
+}

@@ -52,10 +52,10 @@ const H_GAP = 44;
 const V_GAP = 14;
 
 function estimateSize(node: TreeNode, isRoot: boolean): NodeSize {
-  const maxCharsPerLine = isRoot ? 20 : 22;
+  const maxCharsPerLine = isRoot ? 30 : 32;
   const lines = Math.max(1, Math.ceil(node.text.length / maxCharsPerLine));
-  const width = Math.min(270, Math.max(130, node.text.length * 8 + 76));
-  const height = Math.max(48, 24 + lines * 20);
+  const width = Math.min(340, Math.max(140, node.text.length * 8.5 + 78));
+  const height = Math.max(48, 22 + lines * 20);
   return { width, height };
 }
 

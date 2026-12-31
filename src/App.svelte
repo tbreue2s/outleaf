@@ -17,6 +17,7 @@
     cloneTree,
     collapseAllNodes,
     expandSubtreeRecursive,
+    findNodeById,
     toggleNodeCollapsed,
   } from './lib/tree';
   import type { Mindmap, ParseResult, TreeNode } from './lib/types';
@@ -70,7 +71,12 @@
   }
 
   function handleToggleNode(nodeId: string) {
+    const existing = activeMap ? findNodeById(activeMap.root, nodeId) : null;
+    const isCollapsing = Boolean(existing && !existing.collapsed && existing.children.length > 0);
     updateActiveRoot((root) => toggleNodeCollapsed(root, nodeId));
+    if (isCollapsing) {
+      void canvasRef?.centerOnNode(nodeId);
+    }
   }
 
   function handleExpandSubtree(nodeId: string) {

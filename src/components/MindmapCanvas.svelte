@@ -69,8 +69,39 @@
     };
   }
 
+  let panAnimFrame: number | null = null;
+
+  function cancelPanAnimation() {
+    if (panAnimFrame !== null) {
+      cancelAnimationFrame(panAnimFrame);
+      panAnimFrame = null;
+    }
+  }
+
+  function animatePanTo(targetX: number, targetY: number, durationMs = 180) {
+    cancelPanAnimation();
+    const startX = panX;
+    const startY = panY;
+    const startTime = performance.now();
+
+    function step(now: number) {
+      const t = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      panX = startX + (targetX - startX) * eased;
+      panY = startY + (targetY - startY) * eased;
+      if (t < 1) {
+        panAnimFrame = requestAnimationFrame(step);
+      } else {
+        panAnimFrame = null;
+      }
+    }
+
+    panAnimFrame = requestAnimationFrame(step);
+  }
+
   function handleCanvasPointerDown(e: PointerEvent) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    cancelPanAnimation();
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activePointers.size === 2) {
@@ -229,6 +260,19 @@
     panY = padY - b.minY * targetScale + (availH - b.height * targetScale) / 2;
   }
 
+  export async function centerOnNode(nodeId: string) {
+    await tick();
+    if (!containerEl) return;
+    const item = layout.nodes.find((n) => n.node.id === nodeId);
+    if (!item) return;
+    const rect = containerEl.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    const targetX = rect.width / 2 - (item.x + item.width / 2) * scale;
+    const targetY = rect.height / 2 - (item.y + item.height / 2) * scale;
+    animatePanTo(targetX, targetY);
+  }
+
   function attachMeasureNode(nodeId: string) {
     return (el: HTMLElement) => {
       const update = () => {
@@ -376,10 +420,12 @@
     left: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
+    width: max-content;
+    min-width: 140px;
+    max-width: 340px;
     min-height: 48px;
-    max-width: 270px;
-    padding: 6px 4px 6px 14px;
+    padding: 8px 4px 8px 14px;
     border-radius: 14px;
     background: #ffffff;
     border: 2px solid var(--accent);
@@ -414,8 +460,8 @@
   .node-text {
     font-size: 15px;
     line-height: 1.35;
-    overflow-wrap: anywhere;
-    word-break: break-word;
+    overflow-wrap: break-word;
+    word-break: normal;
   }
 
   .node-badge {

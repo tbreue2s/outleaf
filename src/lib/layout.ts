@@ -36,26 +36,27 @@ export interface TreeLayout {
   };
 }
 
-const BRANCH_COLORS = [
-  '#0284c7', // sky-600
-  '#059669', // emerald-600
-  '#d97706', // amber-600
-  '#7c3aed', // violet-600
-  '#e11d48', // rose-600
-  '#0d9488', // teal-600
-  '#2563eb', // blue-600
-  '#c026d3', // fuchsia-600
+const LEVEL_COLORS = [
+  '#0f766e', // Ebene 0 (Root)
+  '#1d4ed8', // Ebene 1 (Blau)
+  '#047857', // Ebene 2 (Grün)
+  '#b45309', // Ebene 3 (Amber/Braun)
+  '#64748b', // Ebene 4+ (Neutral/Schwarz-Text)
 ];
 
-const ROOT_COLOR = '#0f766e'; // teal-700
 const H_GAP = 44;
 const V_GAP = 14;
 
-function estimateSize(node: TreeNode, isRoot: boolean): NodeSize {
-  const maxCharsPerLine = isRoot ? 30 : 32;
+function getLevelColor(depth: number): string {
+  return LEVEL_COLORS[Math.min(depth, LEVEL_COLORS.length - 1)];
+}
+
+function estimateSize(node: TreeNode, depth: number): NodeSize {
+  const fontScale = depth === 0 ? 1.25 : depth === 1 ? 1.1 : depth === 2 ? 1.02 : 0.95;
+  const maxCharsPerLine = depth === 0 ? 26 : 32;
   const lines = Math.max(1, Math.ceil(node.text.length / maxCharsPerLine));
-  const width = Math.min(340, Math.max(140, node.text.length * 8.5 + 78));
-  const height = Math.max(48, 22 + lines * 20);
+  const width = Math.min(360, Math.max(140, node.text.length * 8.5 * fontScale + 78));
+  const height = Math.max(48, 22 + lines * 20 * fontScale);
   return { width, height };
 }
 
@@ -72,13 +73,11 @@ export function computeTreeLayout(
   root: TreeNode,
   sizeMap: ReadonlyMap<string, NodeSize>,
 ): TreeLayout {
-  function measure(node: TreeNode, depth: number, color: string): SubtreeMeasure {
-    const size = sizeMap.get(node.id) ?? estimateSize(node, depth === 0);
+  function measure(node: TreeNode, depth: number): SubtreeMeasure {
+    const color = getLevelColor(depth);
+    const size = sizeMap.get(node.id) ?? estimateSize(node, depth);
     const visibleChildren = node.collapsed ? [] : node.children;
-    const childMeasures = visibleChildren.map((child, idx) => {
-      const childColor = depth === 0 ? BRANCH_COLORS[idx % BRANCH_COLORS.length] : color;
-      return measure(child, depth + 1, childColor);
-    });
+    const childMeasures = visibleChildren.map((child) => measure(child, depth + 1));
 
     let subtreeHeight = size.height;
     if (childMeasures.length > 0) {
@@ -98,7 +97,7 @@ export function computeTreeLayout(
     };
   }
 
-  const rootMeasure = measure(root, 0, ROOT_COLOR);
+  const rootMeasure = measure(root, 0);
   const nodes: LayoutNode[] = [];
   const edges: LayoutEdge[] = [];
 

@@ -337,6 +337,7 @@
         data-node-id={item.node.id}
         class={[
           'mindmap-node',
+          `depth-${Math.min(item.depth, 4)}`,
           item.depth === 0 && 'is-root',
           item.node.children.length > 0 && 'has-children',
         ]}
@@ -441,8 +442,52 @@
   .mindmap-node.is-root {
     background: var(--accent);
     color: #ffffff;
-    font-weight: 600;
+    font-weight: 700;
+    padding: 10px 6px 10px 18px;
     box-shadow: 0 4px 14px rgba(15, 118, 110, 0.25);
+  }
+
+  .mindmap-node.depth-0 .node-text {
+    font-size: 20px;
+    line-height: 1.3;
+  }
+
+  .mindmap-node.depth-1 {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mindmap-node.depth-1 .node-text {
+    font-size: 17px;
+  }
+
+  .mindmap-node.depth-2 {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .mindmap-node.depth-2 .node-text {
+    font-size: 15.5px;
+  }
+
+  .mindmap-node.depth-3 {
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  .mindmap-node.depth-3 .node-text {
+    font-size: 14.5px;
+  }
+
+  .mindmap-node.depth-4 {
+    color: #000000;
+    font-weight: 400;
+    border-color: #cbd5e1;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+  }
+
+  .mindmap-node.depth-4 .node-text {
+    font-size: 14px;
   }
 
   .mindmap-node:active {

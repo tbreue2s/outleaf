@@ -29,7 +29,10 @@ const GUIDE_MARKDOWN = `Outleaf – Anleitung
   - 🗑 Löschen · Kopieren · ✂ Ausschneiden · 📋 Einfügen
   - ↩ Rückgängig · ↪ Wiederholen
   - ⋯ am Knoten: Unterknoten anhängen oder kopieren
-  - Oben links: Mindmaps verwalten, lokal speichern (💾) & öffnen (📂)`;
+  - Oben links: Mindmaps verwalten, lokal speichern (💾) & öffnen (📂)
+- KI-Recherche-Prompt
+  - Tipp: Den nächsten Knoten markieren und oben auf Kopieren tippen (danach direkt in deine KI einfügen)
+  - Recherchiere folgendes Thema und liefere das Ergebnis ausschließlich als reines Markdown-Outline ohne Fließtext, ohne Tabellen und ohne sonstige Erklärungen: Zeile 1 ist der kurze Gesamttitel ohne Aufzählungszeichen (kein „- “). Darunter folgt eine Baumstruktur mit „- “ ohne Einrückung für Ebene 1 und exakt 2 Leerzeichen pro weiterer Ebene („  - “ für Ebene 2, „    - “ für Ebene 3 usw.). Halte jeden Knotenpunkt kurz und prägnant. Thema: [HIER THEMA EINFÜGEN]`;
 
 export function createGuideMindmap(): Mindmap {
   const parsed = parseMarkdown(GUIDE_MARKDOWN);
@@ -55,8 +58,16 @@ function ensureGuideMindmap(maps: Mindmap[]): Mindmap[] {
   const filtered = maps.filter(
     (m) => !(m.title === 'Elektroauto-Vergleich' && m.root.text === 'Elektroauto-Vergleich'),
   );
-  if (filtered.some((m) => m.id === GUIDE_MAP_ID)) {
-    return filtered;
+  const existingIndex = filtered.findIndex((m) => m.id === GUIDE_MAP_ID);
+  if (existingIndex !== -1) {
+    const existing = filtered[existingIndex];
+    const hasPromptBranch = existing.root.children.some((c) => c.text === 'KI-Recherche-Prompt');
+    if (hasPromptBranch) {
+      return filtered;
+    }
+    const updated = [...filtered];
+    updated[existingIndex] = createGuideMindmap();
+    return updated;
   }
   return [...filtered, createGuideMindmap()];
 }

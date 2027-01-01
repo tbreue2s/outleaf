@@ -6,20 +6,22 @@
   interface Props {
     root: TreeNode;
     selectedNodeIds: string[];
-    onToggleSelectNode: (nodeId: string) => void;
-    onClearSelection: () => void;
-    onToggleNode: (nodeId: string) => void;
+    isMultiSelectMode: boolean;
+    onShortTapNode: (nodeId: string) => void;
     onTripleTapNode: (nodeId: string) => void;
+    onLongPressNode: (nodeId: string) => void;
+    onClearSelection: () => void;
     onOpenNodeMenu: (node: TreeNode) => void;
   }
 
   let {
     root,
     selectedNodeIds,
-    onToggleSelectNode,
-    onClearSelection,
-    onToggleNode,
+    isMultiSelectMode,
+    onShortTapNode,
     onTripleTapNode,
+    onLongPressNode,
+    onClearSelection,
     onOpenNodeMenu,
   }: Props = $props();
 
@@ -151,7 +153,7 @@
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
-            onToggleSelectNode(nodeId);
+            onLongPressNode(nodeId);
           }
         }, LONG_PRESS_MS);
       }
@@ -233,23 +235,28 @@
         activePointers.size === 0
       ) {
         if (pressState.nodeId) {
-          const now = performance.now();
-          if (
-            tapTracker &&
-            tapTracker.nodeId === pressState.nodeId &&
-            now - tapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS
-          ) {
-            tapTracker.count += 1;
-            tapTracker.lastTime = now;
-          } else {
-            tapTracker = { nodeId: pressState.nodeId, count: 1, lastTime: now };
-          }
-
-          if (tapTracker.count >= 3) {
+          if (isMultiSelectMode) {
             tapTracker = null;
-            onTripleTapNode(pressState.nodeId);
+            onShortTapNode(pressState.nodeId);
           } else {
-            onToggleNode(pressState.nodeId);
+            const now = performance.now();
+            if (
+              tapTracker &&
+              tapTracker.nodeId === pressState.nodeId &&
+              now - tapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS
+            ) {
+              tapTracker.count += 1;
+              tapTracker.lastTime = now;
+            } else {
+              tapTracker = { nodeId: pressState.nodeId, count: 1, lastTime: now };
+            }
+
+            if (tapTracker.count >= 3) {
+              tapTracker = null;
+              onTripleTapNode(pressState.nodeId);
+            } else {
+              onShortTapNode(pressState.nodeId);
+            }
           }
         } else {
           tapTracker = null;
@@ -409,8 +416,12 @@
     {/each}
   </div>
 
-  <div class="gesture-hint">
-    Tippen: Auf/Zu · 3× Tippen: Ast komplett Auf/Zu · Gedrückt halten: Markieren
+  <div class={['gesture-hint', isMultiSelectMode && 'is-multi']}>
+    {#if isMultiSelectMode}
+      Mehrfachauswahl aktiv · Tippen: Auswählen · Gedrückt halten: Normalmodus
+    {:else}
+      Tippen: Auf/Zu &amp; Wählen · 3× Tippen: Ast komplett · Gedrückt halten: Mehrfachauswahl
+    {/if}
   </div>
 </div>
 
@@ -620,5 +631,12 @@
     white-space: nowrap;
     pointer-events: none;
     backdrop-filter: blur(6px);
+  }
+
+  .gesture-hint.is-multi {
+    background: #0f766e;
+    border-color: #0f766e;
+    color: #ffffff;
+    font-weight: 600;
   }
 </style>

@@ -57,6 +57,7 @@
   let importTargetNode: TreeNode | null = $state(null);
 
   let selectedNodeIds: string[] = $state([]);
+  let isMultiSelectMode = $state(false);
   let internalClipboardText = $state('');
 
   const fileHandles = new Map<string, FileHandleLike>();
@@ -142,7 +143,7 @@
     persist();
   }
 
-  function handleToggleSelectNode(nodeId: string) {
+  function toggleMultiSelectNode(nodeId: string) {
     if (!activeMap) return;
     if (selectedNodeIds.includes(nodeId)) {
       selectedNodeIds = selectedNodeIds.filter((id) => id !== nodeId);
@@ -166,8 +167,14 @@
     selectedNodeIds = [nodeId];
   }
 
-  function handleToggleNode(nodeId: string) {
+  function handleShortTapNode(nodeId: string) {
     if (!activeMap) return;
+    if (isMultiSelectMode) {
+      toggleMultiSelectNode(nodeId);
+      return;
+    }
+
+    selectedNodeIds = [nodeId];
     const existing = findNodeById(activeMap.root, nodeId);
     if (!existing || existing.children.length === 0) return;
     const isCollapsing = !existing.collapsed;
@@ -178,9 +185,29 @@
     }
   }
 
+  function handleLongPressNode(nodeId: string) {
+    if (!activeMap) return;
+    if (isMultiSelectMode) {
+      isMultiSelectMode = false;
+      selectedNodeIds = [nodeId];
+      showToast('Normalmodus aktiv');
+      return;
+    }
+
+    isMultiSelectMode = true;
+    selectedNodeIds = [nodeId];
+    showToast('Mehrfachauswahl aktiv');
+  }
+
+  function handleClearSelection() {
+    selectedNodeIds = [];
+    isMultiSelectMode = false;
+  }
+
   function handleTripleTapNode(nodeId: string) {
     if (!activeMap) return;
     const existing = findNodeById(activeMap.root, nodeId);
+    selectedNodeIds = [nodeId];
     if (!existing || existing.children.length === 0) return;
 
     // Coalesce the 2 preceding single-tap entries so one Undo reverts the whole triple-tap
@@ -225,6 +252,7 @@
     const ids = new Set(selectedNonRootNodes.map((n) => n.id));
     updateActiveRoot((root) => deleteNodesByIds(root, ids));
     selectedNodeIds = [];
+    isMultiSelectMode = false;
     showToast(count === 1 ? `„${selectedNonRootNodes[0].text}“ gelöscht` : `${count} Knoten gelöscht`);
   }
 
@@ -241,6 +269,7 @@
     const ids = new Set(nodesToCut.map((n) => n.id));
     updateActiveRoot((root) => deleteNodesByIds(root, ids));
     selectedNodeIds = [];
+    isMultiSelectMode = false;
     showToast(count === 1 ? `„${nodesToCut[0].text}“ ausgeschnitten` : `${count} Knoten ausgeschnitten`);
   }
 
@@ -282,6 +311,7 @@
         });
         return next;
       });
+      isMultiSelectMode = false;
       showToast(`${baseNodes.length} Knoten eingefügt`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Einfügen fehlgeschlagen');
@@ -373,6 +403,7 @@
       }
     }
     selectedNodeIds = [];
+    isMultiSelectMode = false;
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
     showToast(`Wiederholt: ${entry.label}`);
@@ -407,6 +438,7 @@
     maps = [newMap, ...maps];
     activeMapId = newMap.id;
     selectedNodeIds = [];
+    isMultiSelectMode = false;
     persist();
     showNewMapModal = false;
     showToast(`Mindmap „${newMap.title}“ angelegt`);
@@ -417,6 +449,7 @@
   function handleSelectMap(id: string) {
     activeMapId = id;
     selectedNodeIds = [];
+    isMultiSelectMode = false;
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
   }
@@ -484,6 +517,7 @@
       }
     }
     selectedNodeIds = [];
+    isMultiSelectMode = false;
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
     showToast(
@@ -589,6 +623,7 @@
     internalClipboardText = md;
     const ok = await copyTextToClipboard(md);
     activeMenuNode = null;
+    isMultiSelectMode = false;
     showToast(
       ok
         ? isMulti
@@ -702,10 +737,11 @@
           bind:this={canvasRef}
           root={activeMap.root}
           {selectedNodeIds}
-          onToggleSelectNode={handleToggleSelectNode}
-          onClearSelection={() => (selectedNodeIds = [])}
-          onToggleNode={handleToggleNode}
+          {isMultiSelectMode}
+          onShortTapNode={handleShortTapNode}
           onTripleTapNode={handleTripleTapNode}
+          onLongPressNode={handleLongPressNode}
+          onClearSelection={handleClearSelection}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
         />
       {/key}

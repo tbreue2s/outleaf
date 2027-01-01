@@ -1049,15 +1049,6 @@
       <button
         type="button"
         class="tool-btn"
-        onclick={() => canvasRef?.fitToView()}
-        title="Zentrieren / Fit-to-View"
-        aria-label="Zentrieren"
-      >
-        ⌖
-      </button>
-      <button
-        type="button"
-        class="tool-btn"
         onclick={() => handleBranchExpandOrCollapse(false)}
         title="Alle zuklappen"
         aria-label="Alle zuklappen"

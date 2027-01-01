@@ -14,7 +14,6 @@ const GUIDE_MARKDOWN = `Outleaf – Anleitung
   - 1 Finger ziehen: Mindmap verschieben
   - 1 Finger Doppeltippen + hoch/runter ziehen: Ein-Finger-Zoom
   - 2 Finger: Rein- und rauszoomen (Pinch-to-Zoom)
-  - Button ⌖: Ansicht zentrieren
 - Auf- & Zuklappen
   - Kurzer Klick: Knoten auswählen; erneuter Klick auf ausgewählten Knoten klappt auf oder zu
   - Obere Leiste ⊞ / ⊟: Markierten Knoten (bzw. Fokus-Unterbaum) komplett auf- oder zuklappen

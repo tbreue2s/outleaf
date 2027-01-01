@@ -15,7 +15,7 @@ const GUIDE_MARKDOWN = `Outleaf – Anleitung
   - 2 Finger: Rein- und rauszoomen (Pinch-to-Zoom)
   - Button ⌖: Ansicht zentrieren
 - Auf- & Zuklappen
-  - Kurzer Klick: Knoten auf- oder zuklappen (merkt sich Unterknoten)
+  - Kurzer Klick: Knoten auswählen; erneuter Klick auf ausgewählten Knoten klappt auf oder zu
   - 3× kurzes Tippen: Ast komplett auf- oder zuklappen
   - Zuklappen zentriert den Knoten automatisch
 - Auswählen & Verschieben

@@ -34,14 +34,15 @@
     appendChildrenToNode,
     cloneTree,
     cloneTreeWithNewIds,
+    collapseSubtreeRecursive,
     collectNodesInOrder,
     deleteNodesByIds,
+    expandSubtreeRecursive,
     findNodeById,
     getNodeDepth,
     moveNodesToParentAtIndex,
     moveNodesToTarget,
     toggleNodeCollapsed,
-    toggleSubtreeRecursive,
   } from './lib/tree';
   import type { Mindmap, ParseResult, TreeNode } from './lib/types';
 
@@ -183,11 +184,18 @@
         return;
       }
 
-      // Short click on a different level exits multi-select mode and acts as normal short click
+      // Short click on a different level exits multi-select mode and selects the clicked node
       isMultiSelectMode = false;
       selectedNodeIds = [nodeId];
-    } else {
+      return;
+    }
+
+    const wasAlreadySelected =
+      selectedNodeIds.length === 1 && selectedNodeIds[0] === nodeId;
+
+    if (!wasAlreadySelected) {
       selectedNodeIds = [nodeId];
+      return;
     }
 
     const existing = findNodeById(activeMap.root, nodeId);
@@ -274,41 +282,43 @@
     isMultiSelectMode = false;
   }
 
-  function handleTripleTapNode(nodeId: string) {
+  function handleTripleTapNode(nodeId: string, expandAll: boolean) {
     if (!activeMap) return;
     const existing = findNodeById(activeMap.root, nodeId);
     selectedNodeIds = [nodeId];
     if (!existing || existing.children.length === 0) return;
 
-    // Coalesce the 2 preceding single-tap entries so one Undo reverts the whole triple-tap
-    const last = undoStack[undoStack.length - 1];
-    if (
-      last &&
-      last.kind === 'tree' &&
-      last.mapId === activeMap.id &&
-      (last.label === 'Zuklappen' || last.label === 'Aufklappen')
-    ) {
-      undoStack = undoStack.slice(0, -1);
+    // Coalesce up to 2 preceding single-tap undo entries so one Undo reverts the whole triple-tap
+    let baseEntry: UndoEntry | null = null;
+    for (let i = 0; i < 2; i++) {
+      const last = undoStack[undoStack.length - 1];
+      if (
+        last &&
+        last.kind === 'tree' &&
+        last.mapId === activeMap.id &&
+        (last.label === 'Zuklappen' || last.label === 'Aufklappen')
+      ) {
+        undoStack = undoStack.slice(0, -1);
+        baseEntry = last;
+      } else {
+        break;
+      }
     }
 
-    const isCollapsing = !existing.collapsed;
-    const prev = undoStack[undoStack.length - 1];
-    if (
-      !prev ||
-      prev.kind !== 'tree' ||
-      prev.mapId !== activeMap.id ||
-      (prev.label !== 'Zuklappen' && prev.label !== 'Aufklappen')
-    ) {
-      pushTreeUndo(isCollapsing ? 'Ast zuklappen' : 'Ast aufklappen');
-    } else {
+    if (baseEntry && baseEntry.kind === 'tree') {
       undoStack = [
-        ...undoStack.slice(0, -1),
-        { ...prev, label: isCollapsing ? 'Ast zuklappen' : 'Ast aufklappen' },
+        ...undoStack,
+        { ...baseEntry, label: expandAll ? 'Ast aufklappen' : 'Ast zuklappen' },
       ];
+      redoStack = [];
+    } else {
+      pushTreeUndo(expandAll ? 'Ast aufklappen' : 'Ast zuklappen');
     }
 
-    updateActiveRoot((root) => toggleSubtreeRecursive(root, nodeId));
-    if (isCollapsing) {
+    updateActiveRoot((root) =>
+      expandAll ? expandSubtreeRecursive(root, nodeId) : collapseSubtreeRecursive(root, nodeId),
+    );
+    if (!expandAll) {
       void canvasRef?.centerOnNode(nodeId);
     }
   }

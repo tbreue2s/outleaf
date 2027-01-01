@@ -9,7 +9,7 @@
     selectedNodeIds: string[];
     isMultiSelectMode: boolean;
     onShortTapNode: (nodeId: string) => void;
-    onTripleTapNode: (nodeId: string) => void;
+    onTripleTapNode: (nodeId: string, expandAll: boolean) => void;
     onEnterMultiSelect: (nodeId: string) => void;
     onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
     onDropNodes: (nodeIds: string[], targetId: string) => void;
@@ -95,7 +95,12 @@
   let lastPinchDist = 0;
   let lastPinchMid: { x: number; y: number } | null = null;
 
-  let tapTracker: { nodeId: string; count: number; lastTime: number } | null = null;
+  let tapTracker: {
+    nodeId: string;
+    count: number;
+    lastTime: number;
+    initialCollapsed: boolean;
+  } | null = null;
   let emptyTapTracker: { lastTime: number; x: number; y: number } | null = null;
 
   let pressState: {
@@ -594,12 +599,19 @@
               tapTracker.count += 1;
               tapTracker.lastTime = now;
             } else {
-              tapTracker = { nodeId: pressState.nodeId, count: 1, lastTime: now };
+              const tappedNode = findNodeById(root, pressState.nodeId);
+              tapTracker = {
+                nodeId: pressState.nodeId,
+                count: 1,
+                lastTime: now,
+                initialCollapsed: tappedNode ? tappedNode.collapsed : true,
+              };
             }
 
             if (tapTracker.count >= 3) {
+              const expandAll = tapTracker.initialCollapsed;
               tapTracker = null;
-              onTripleTapNode(pressState.nodeId);
+              onTripleTapNode(pressState.nodeId, expandAll);
             } else {
               onShortTapNode(pressState.nodeId);
             }
@@ -823,7 +835,7 @@
     {#if isMultiSelectMode}
       Mehrfachauswahl · Tippen: Wählen · Tippen andere Ebene: Ende · Halten+Ziehen: Verschieben
     {:else}
-      Tippen: Auf/Zu · 3× Tippen: Ast komplett · Halten: Mehrfachauswahl · Halten+Ziehen: Verschieben
+      Tippen: Wählen · Nochmal tippen: Auf/Zu · 3× Tippen: Ast komplett · Halten: Mehrfachauswahl/Ziehen
     {/if}
     {#if dragState?.hasDragged && dragState.betweenTarget}
       <div

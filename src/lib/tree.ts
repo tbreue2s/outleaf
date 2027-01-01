@@ -297,3 +297,56 @@ export function moveNodesToTarget(
   const withoutMoved = deleteNodesByIds(root, nodeIds);
   return appendChildrenToNode(withoutMoved, targetId, nodesToMove);
 }
+
+/**
+ * Moves all nodes in `nodeIds` (in tree order) into `parentId.children` at `insertIndex`,
+ * adjusting for any nodes that were already children of `parentId` before `insertIndex`.
+ */
+export function moveNodesToParentAtIndex(
+  root: TreeNode,
+  nodeIds: ReadonlySet<string>,
+  parentId: string,
+  insertIndex: number,
+): TreeNode {
+  if (!canMoveNodesToTarget(root, nodeIds, parentId)) {
+    return root;
+  }
+  const parentBefore = findNodeById(root, parentId);
+  if (!parentBefore) return root;
+
+  let countBefore = 0;
+  for (let i = 0; i < Math.min(insertIndex, parentBefore.children.length); i++) {
+    if (nodeIds.has(parentBefore.children[i].id)) {
+      countBefore += 1;
+    }
+  }
+  const adjustedIndex = Math.max(0, insertIndex - countBefore);
+
+  const nodesToMove = collectNodesInOrder(root, nodeIds);
+  const withoutMoved = deleteNodesByIds(root, nodeIds);
+
+  function insertAt(node: TreeNode): TreeNode {
+    if (node.id === parentId) {
+      const clamped = Math.min(adjustedIndex, node.children.length);
+      const nextChildren = [
+        ...node.children.slice(0, clamped),
+        ...nodesToMove,
+        ...node.children.slice(clamped),
+      ];
+      return {
+        ...node,
+        collapsed: false,
+        children: nextChildren,
+      };
+    }
+    let changed = false;
+    const children = node.children.map((c) => {
+      const updated = insertAt(c);
+      if (updated !== c) changed = true;
+      return updated;
+    });
+    return changed ? { ...node, children } : node;
+  }
+
+  return insertAt(withoutMoved);
+}

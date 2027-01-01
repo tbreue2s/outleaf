@@ -38,6 +38,7 @@
     deleteNodesByIds,
     findNodeById,
     getNodeDepth,
+    moveNodesToParentAtIndex,
     moveNodesToTarget,
     toggleNodeCollapsed,
     toggleSubtreeRecursive,
@@ -246,6 +247,25 @@
       nodeIds.length === 1
         ? `Unter „${targetNode.text}“ verschoben`
         : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschoben`,
+    );
+  }
+
+  function handleDropNodesBetween(nodeIds: string[], parentId: string, insertIndex: number) {
+    if (!activeMap || nodeIds.length === 0) return;
+    const parentNode = findNodeById(activeMap.root, parentId);
+    if (!parentNode) return;
+    const label =
+      nodeIds.length === 1
+        ? `Knoten unter „${parentNode.text}“ einsortieren`
+        : `${nodeIds.length} Knoten unter „${parentNode.text}“ einsortieren`;
+    pushTreeUndo(label);
+    updateActiveRoot((root) =>
+      moveNodesToParentAtIndex(root, new Set(nodeIds), parentId, insertIndex),
+    );
+    isMultiSelectMode = false;
+    selectedNodeIds = [];
+    showToast(
+      nodeIds.length === 1 ? 'Knoten dazwischen geschoben' : `${nodeIds.length} Knoten dazwischen geschoben`,
     );
   }
 
@@ -824,6 +844,7 @@
           onEnterMultiSelect={handleEnterMultiSelect}
           onTempExpandNode={handleTempExpandNode}
           onDropNodes={handleDropNodes}
+          onDropNodesBetween={handleDropNodesBetween}
           onClearSelection={handleClearSelection}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
         />

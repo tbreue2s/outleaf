@@ -13,6 +13,7 @@
     onEnterMultiSelect: (nodeId: string) => void;
     onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
     onDropNodes: (nodeIds: string[], targetId: string) => void;
+    onDropNodesBetween: (nodeIds: string[], parentId: string, insertIndex: number) => void;
     onClearSelection: () => void;
     onOpenNodeMenu: (node: TreeNode) => void;
   }
@@ -26,6 +27,7 @@
     onEnterMultiSelect,
     onTempExpandNode,
     onDropNodes,
+    onDropNodesBetween,
     onClearSelection,
     onOpenNodeMenu,
   }: Props = $props();
@@ -54,6 +56,14 @@
 
   const selectedSet = $derived(new Set(selectedNodeIds));
 
+  interface BetweenTarget {
+    parentId: string;
+    insertIndex: number;
+    lineX: number;
+    lineY: number;
+    lineWidth: number;
+  }
+
   interface DragState {
     pointerId: number;
     nodeIds: string[];
@@ -62,6 +72,7 @@
     clientX: number;
     clientY: number;
     dropTargetId: string | null;
+    betweenTarget: BetweenTarget | null;
   }
 
   // Drag-and-drop state
@@ -204,8 +215,89 @@
     tempExpandedIds.clear();
   }
 
+  function findBetweenTarget(
+    clientX: number,
+    clientY: number,
+    dragIds: ReadonlySet<string>,
+  ): BetweenTarget | null {
+    if (!containerEl) return null;
+    const rect = containerEl.getBoundingClientRect();
+    const worldX = (clientX - rect.left - panX) / scale;
+    const worldY = (clientY - rect.top - panY) / scale;
+
+    const byParent = new Map<string, typeof layout.nodes>();
+    for (const n of layout.nodes) {
+      if (!n.parentId) continue;
+      const arr = byParent.get(n.parentId) ?? [];
+      arr.push(n);
+      byParent.set(n.parentId, arr);
+    }
+
+    for (const [parentId, siblings] of byParent) {
+      if (!canMoveNodesToTarget(root, dragIds, parentId)) continue;
+      siblings.sort((a, b) => a.y - b.y);
+      const minX = Math.min(...siblings.map((s) => s.x));
+      const maxRight = Math.max(...siblings.map((s) => s.x + s.width));
+      if (worldX < minX - 28 || worldX > maxRight + 32) continue;
+
+      const first = siblings[0];
+      if (worldY >= first.y - 20 && worldY <= first.y + 6) {
+        return {
+          parentId,
+          insertIndex: first.childIndex,
+          lineX: first.x - 8,
+          lineY: first.y - 7,
+          lineWidth: Math.max(first.width, 160) + 12,
+        };
+      }
+
+      for (let i = 1; i < siblings.length; i++) {
+        const prev = siblings[i - 1];
+        const curr = siblings[i];
+        const gapTop = prev.y + prev.height - 6;
+        const gapBottom = curr.y + 6;
+        if (worldY >= gapTop && worldY <= gapBottom) {
+          return {
+            parentId,
+            insertIndex: curr.childIndex,
+            lineX: Math.min(prev.x, curr.x) - 8,
+            lineY: (prev.y + prev.height + curr.y) / 2,
+            lineWidth: Math.max(prev.width, curr.width, 160) + 12,
+          };
+        }
+      }
+
+      const last = siblings[siblings.length - 1];
+      if (worldY >= last.y + last.height - 6 && worldY <= last.y + last.height + 20) {
+        return {
+          parentId,
+          insertIndex: last.childIndex + 1,
+          lineX: last.x - 8,
+          lineY: last.y + last.height + 7,
+          lineWidth: Math.max(last.width, 160) + 12,
+        };
+      }
+    }
+
+    return null;
+  }
+
   function updateDropTargetFromCoords(clientX: number, clientY: number) {
     if (!dragState) return;
+    const dragIds = new Set(dragState.nodeIds);
+
+    // 1. Check if hovering between two sibling nodes
+    const between = findBetweenTarget(clientX, clientY, dragIds);
+    if (between) {
+      dragState.betweenTarget = between;
+      dragState.dropTargetId = null;
+      clearHoverExpandTimer();
+      return;
+    }
+
+    dragState.betweenTarget = null;
+
+    // 2. Otherwise check if hovering directly on a valid node
     const els = document.elementsFromPoint(clientX, clientY);
     let foundId: string | null = null;
 
@@ -213,7 +305,7 @@
       const nodeEl = (el as HTMLElement).closest?.('[data-node-id]') as HTMLElement | null;
       const candidateId = nodeEl?.dataset.nodeId;
       if (candidateId) {
-        if (canMoveNodesToTarget(root, new Set(dragState.nodeIds), candidateId)) {
+        if (canMoveNodesToTarget(root, dragIds, candidateId)) {
           foundId = candidateId;
         }
         break;
@@ -352,6 +444,7 @@
                 clientX: e.clientX,
                 clientY: e.clientY,
                 dropTargetId: null,
+                betweenTarget: null,
               };
             } else {
               // Root node long-pressed: cannot drag root, enter multi-select directly
@@ -456,7 +549,14 @@
       dragState = null;
 
       if (finishedDrag.hasDragged) {
-        if (finishedDrag.dropTargetId) {
+        if (finishedDrag.betweenTarget) {
+          restoreTempExpanded(finishedDrag.betweenTarget.parentId);
+          onDropNodesBetween(
+            finishedDrag.nodeIds,
+            finishedDrag.betweenTarget.parentId,
+            finishedDrag.betweenTarget.insertIndex,
+          );
+        } else if (finishedDrag.dropTargetId) {
           restoreTempExpanded(finishedDrag.dropTargetId);
           onDropNodes(finishedDrag.nodeIds, finishedDrag.dropTargetId);
         } else {
@@ -668,7 +768,13 @@
               +{item.hiddenCount}
             </span>
           {/if}
-        </div>
+          {#if dragState?.hasDragged && dragState.betweenTarget}
+      <div
+        class="insert-indicator"
+        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
+      ></div>
+    {/if}
+  </div>
         <button
           type="button"
           data-node-menu="true"
@@ -682,8 +788,20 @@
         >
           ⋯
         </button>
-      </div>
+        {#if dragState?.hasDragged && dragState.betweenTarget}
+      <div
+        class="insert-indicator"
+        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
+      ></div>
+    {/if}
+  </div>
     {/each}
+    {#if dragState?.hasDragged && dragState.betweenTarget}
+      <div
+        class="insert-indicator"
+        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
+      ></div>
+    {/if}
   </div>
 
   {#if dragState?.hasDragged}
@@ -692,7 +810,13 @@
       style="transform: translate3d({dragState.clientX}px, {dragState.clientY - 54}px, 0) translateX(-50%);"
     >
       {dragState.label}
-    </div>
+      {#if dragState?.hasDragged && dragState.betweenTarget}
+      <div
+        class="insert-indicator"
+        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
+      ></div>
+    {/if}
+  </div>
   {/if}
 
   <div class={['gesture-hint', isMultiSelectMode && 'is-multi']}>
@@ -700,6 +824,12 @@
       Mehrfachauswahl · Tippen: Wählen · Tippen andere Ebene: Ende · Halten+Ziehen: Verschieben
     {:else}
       Tippen: Auf/Zu · 3× Tippen: Ast komplett · Halten: Mehrfachauswahl · Halten+Ziehen: Verschieben
+    {/if}
+    {#if dragState?.hasDragged && dragState.betweenTarget}
+      <div
+        class="insert-indicator"
+        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
+      ></div>
     {/if}
   </div>
 </div>
@@ -904,6 +1034,28 @@
 
   .mindmap-node.is-root .node-menu-btn:hover {
     background: rgba(255, 255, 255, 0.16);
+  }
+
+  .insert-indicator {
+    position: absolute;
+    top: -2px;
+    left: 0;
+    height: 4px;
+    border-radius: 999px;
+    background: #0284c7;
+    box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.28);
+    pointer-events: none;
+  }
+
+  .insert-indicator::before {
+    content: '';
+    position: absolute;
+    left: -5px;
+    top: -4px;
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    background: #0284c7;
   }
 
   .drag-ghost {

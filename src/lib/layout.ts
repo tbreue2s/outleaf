@@ -8,6 +8,8 @@ export interface NodeSize {
 
 export interface LayoutNode {
   node: TreeNode;
+  parentId: string | null;
+  childIndex: number;
   x: number;
   y: number;
   width: number;
@@ -62,6 +64,8 @@ function estimateSize(node: TreeNode, depth: number): NodeSize {
 
 interface SubtreeMeasure {
   node: TreeNode;
+  parentId: string | null;
+  childIndex: number;
   size: NodeSize;
   subtreeHeight: number;
   depth: number;
@@ -73,11 +77,18 @@ export function computeTreeLayout(
   root: TreeNode,
   sizeMap: ReadonlyMap<string, NodeSize>,
 ): TreeLayout {
-  function measure(node: TreeNode, depth: number): SubtreeMeasure {
+  function measure(
+    node: TreeNode,
+    depth: number,
+    parentId: string | null,
+    childIndex: number,
+  ): SubtreeMeasure {
     const color = getLevelColor(depth);
     const size = sizeMap.get(node.id) ?? estimateSize(node, depth);
     const visibleChildren = node.collapsed ? [] : node.children;
-    const childMeasures = visibleChildren.map((child) => measure(child, depth + 1));
+    const childMeasures = visibleChildren.map((child, idx) =>
+      measure(child, depth + 1, node.id, idx),
+    );
 
     let subtreeHeight = size.height;
     if (childMeasures.length > 0) {
@@ -89,6 +100,8 @@ export function computeTreeLayout(
 
     return {
       node,
+      parentId,
+      childIndex,
       size,
       subtreeHeight,
       depth,
@@ -97,7 +110,7 @@ export function computeTreeLayout(
     };
   }
 
-  const rootMeasure = measure(root, 0);
+  const rootMeasure = measure(root, 0, null, 0);
   const nodes: LayoutNode[] = [];
   const edges: LayoutEdge[] = [];
 
@@ -111,6 +124,8 @@ export function computeTreeLayout(
 
     nodes.push({
       node: item.node,
+      parentId: item.parentId,
+      childIndex: item.childIndex,
       x,
       y: nodeY,
       width: item.size.width,

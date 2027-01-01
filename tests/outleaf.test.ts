@@ -14,6 +14,7 @@ import {
   deleteNodesByIds,
   expandSubtreeRecursive,
   getNodeDepth,
+  moveNodesToParentAtIndex,
   moveNodesToTarget,
   toggleNodeCollapsed,
   toggleSubtreeRecursive,
@@ -353,5 +354,39 @@ describe('Collapse / Expand State & Preservation', () => {
     expect(updatedTarget.collapsed).toBe(false);
     expect(updatedTarget.children.map((c) => c.text)).toEqual(['Existing', 'A', 'B']);
     expect(updatedTarget.children[1].children[0].text).toBe('A1');
+  });
+
+  it('inserts dragged nodes between two sibling nodes with accurate index adjustment', () => {
+    const parsed = parseMarkdown(`Root
+- First
+- Second
+- Third
+- Fourth
+  - Sub1`);
+    const [first, second, third, fourth] = parsed.root.children;
+    const sub1 = fourth.children[0];
+
+    // Move Fourth (index 3) between First (0) and Second (1) -> insertIndex = 1
+    const movedUp = moveNodesToParentAtIndex(parsed.root, new Set([fourth.id]), parsed.root.id, 1);
+    expect(movedUp.children.map((c) => c.text)).toEqual(['First', 'Fourth', 'Second', 'Third']);
+
+    // Move First (index 0) and Second (index 1) between Third (2) and Fourth (3) -> insertIndex = 3
+    const movedDown = moveNodesToParentAtIndex(
+      parsed.root,
+      new Set([first.id, second.id]),
+      parsed.root.id,
+      3,
+    );
+    expect(movedDown.children.map((c) => c.text)).toEqual(['Third', 'First', 'Second', 'Fourth']);
+
+    // Cross-parent move: move Sub1 between First (0) and Second (1)
+    const crossMove = moveNodesToParentAtIndex(parsed.root, new Set([sub1.id]), parsed.root.id, 1);
+    expect(crossMove.children.map((c) => c.text)).toEqual([
+      'First',
+      'Sub1',
+      'Second',
+      'Third',
+      'Fourth',
+    ]);
   });
 });

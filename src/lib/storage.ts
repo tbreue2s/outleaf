@@ -2,28 +2,40 @@ import { parseMarkdown } from './parser';
 import type { Mindmap } from './types';
 
 const STORAGE_KEY = 'outleaf.v1.state';
+export const GUIDE_MAP_ID = 'outleaf-guide';
 
 export interface PersistedState {
   activeMapId: string | null;
   maps: Mindmap[];
 }
 
-const DEFAULT_SAMPLE_MARKDOWN = `Elektroauto-Vergleich
-- Aktiv
-  - Skoda Elroq
-    - Länge: 4,49 m
-    - Großer Kofferraum
-  - VW ID.3
-    - Kompakte Außenmaße
-- Aussortiert
-  - VW e-Golf
-    - Kleiner Akku (31,5 kWh)`;
+const GUIDE_MARKDOWN = `Outleaf – Anleitung
+- Navigation & Zoom
+  - 1 Finger ziehen: Mindmap verschieben
+  - 2 Finger: Rein- und rauszoomen (Pinch-to-Zoom)
+  - Button ⌖: Ansicht zentrieren
+- Auf- & Zuklappen
+  - Kurzer Klick: Knoten auf- oder zuklappen (merkt sich Unterknoten)
+  - 3× kurzes Tippen: Ast komplett auf- oder zuklappen
+  - Zuklappen zentriert den Knoten automatisch
+- Auswählen & Verschieben
+  - Langer Klick (ohne Ziehen): Mehrfachauswahl derselben Ebene starten
+  - Kurzer Klick in gleicher Ebene: Weitere Knoten markieren
+  - Kurzer Klick in andere Ebene: Mehrfachauswahl beenden
+  - Langer Klick + Ziehen: Markierte Knoten auf Zielknoten verschieben
+  - Beim Ziehen über zugeklappten Knoten: Klappt temporär auf
+  - Beim Ziehen am Bildschirmrand: Mindmap scrollt automatisch
+- Toolbar & Mindmaps
+  - 🗑 Löschen · Kopieren · ✂ Ausschneiden · 📋 Einfügen
+  - ↩ Rückgängig · ↪ Wiederholen
+  - ⋯ am Knoten: Unterknoten anhängen oder kopieren
+  - Oben links: Mindmaps verwalten, lokal speichern (💾) & öffnen (📂)`;
 
-export function createSampleMindmap(): Mindmap {
-  const parsed = parseMarkdown(DEFAULT_SAMPLE_MARKDOWN);
+export function createGuideMindmap(): Mindmap {
+  const parsed = parseMarkdown(GUIDE_MARKDOWN);
   const now = Date.now();
   return {
-    id: createMapId(),
+    id: GUIDE_MAP_ID,
     title: parsed.root.text,
     root: parsed.root,
     createdAt: now,
@@ -38,34 +50,43 @@ export function createMapId(): string {
   return `map-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function ensureGuideMindmap(maps: Mindmap[]): Mindmap[] {
+  // Remove untouched legacy car sample if present
+  const filtered = maps.filter(
+    (m) => !(m.title === 'Elektroauto-Vergleich' && m.root.text === 'Elektroauto-Vergleich'),
+  );
+  if (filtered.some((m) => m.id === GUIDE_MAP_ID)) {
+    return filtered;
+  }
+  return [...filtered, createGuideMindmap()];
+}
+
 export function loadPersistedState(): PersistedState {
   if (typeof localStorage === 'undefined') {
-    const sample = createSampleMindmap();
-    return { activeMapId: sample.id, maps: [sample] };
+    const guide = createGuideMindmap();
+    return { activeMapId: guide.id, maps: [guide] };
   }
 
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      const sample = createSampleMindmap();
-      return { activeMapId: sample.id, maps: [sample] };
+      const guide = createGuideMindmap();
+      return { activeMapId: guide.id, maps: [guide] };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    if (!Array.isArray(parsed.maps) || parsed.maps.length === 0) {
-      const sample = createSampleMindmap();
-      return { activeMapId: sample.id, maps: [sample] };
-    }
+    const rawMaps = Array.isArray(parsed.maps) ? parsed.maps : [];
+    const maps = ensureGuideMindmap(rawMaps);
     const activeMapId =
-      typeof parsed.activeMapId === 'string' && parsed.maps.some((m) => m.id === parsed.activeMapId)
+      typeof parsed.activeMapId === 'string' && maps.some((m) => m.id === parsed.activeMapId)
         ? parsed.activeMapId
-        : parsed.maps[0].id;
+        : maps[0].id;
     return {
       activeMapId,
-      maps: parsed.maps,
+      maps,
     };
   } catch {
-    const sample = createSampleMindmap();
-    return { activeMapId: sample.id, maps: [sample] };
+    const guide = createGuideMindmap();
+    return { activeMapId: guide.id, maps: [guide] };
   }
 }
 

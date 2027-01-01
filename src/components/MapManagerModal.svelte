@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { GUIDE_MAP_ID } from '../lib/storage';
   import { countAllNodes } from '../lib/tree';
   import type { Mindmap } from '../lib/types';
 
@@ -130,27 +131,29 @@
                 >
                   💾
                 </button>
-                <button
-                  type="button"
-                  class="icon-action-btn"
-                  aria-label="Umbenennen"
-                  title="Umbenennen"
-                  onclick={() => startRename(map)}
-                >
-                  ✎
-                </button>
-                <button
-                  type="button"
-                  class="icon-action-btn danger"
-                  aria-label="Löschen"
-                  title="Löschen"
-                  onclick={() => {
-                    onClose();
-                    onRequestDelete(map);
-                  }}
-                >
-                  🗑
-                </button>
+                {#if map.id !== GUIDE_MAP_ID}
+                  <button
+                    type="button"
+                    class="icon-action-btn"
+                    aria-label="Umbenennen"
+                    title="Umbenennen"
+                    onclick={() => startRename(map)}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-action-btn danger"
+                    aria-label="Löschen"
+                    title="Löschen"
+                    onclick={() => {
+                      onClose();
+                      onRequestDelete(map);
+                    }}
+                  >
+                    🗑
+                  </button>
+                {/if}
               </div>
             {/if}
           </div>

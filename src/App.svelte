@@ -24,8 +24,9 @@
     resolveSubtreeImport,
   } from './lib/parser';
   import {
+    createGuideMindmap,
     createMapId,
-    createSampleMindmap,
+    GUIDE_MAP_ID,
     loadPersistedState,
     savePersistedState,
   } from './lib/storage';
@@ -457,9 +458,9 @@
     }
     const remaining = maps.filter((m) => m.id !== entry.map.id);
     if (remaining.length === 0) {
-      const sample = createSampleMindmap();
-      maps = [sample];
-      activeMapId = sample.id;
+      const guide = createGuideMindmap();
+      maps = [guide];
+      activeMapId = guide.id;
     } else {
       maps = remaining;
       if (activeMapId === entry.map.id) {
@@ -534,7 +535,10 @@
 
   async function handleConfirmDeleteMap(deleteFromFilesystem: boolean) {
     const target = deleteTargetMap;
-    if (!target) return;
+    if (!target || target.id === GUIDE_MAP_ID) {
+      deleteTargetMap = null;
+      return;
+    }
     deleteTargetMap = null;
 
     const index = maps.findIndex((m) => m.id === target.id);
@@ -571,9 +575,9 @@
 
     const remaining = maps.filter((m) => m.id !== target.id);
     if (remaining.length === 0) {
-      const sample = createSampleMindmap();
-      maps = [sample];
-      activeMapId = sample.id;
+      const guide = createGuideMindmap();
+      maps = [guide];
+      activeMapId = guide.id;
     } else {
       maps = remaining;
       if (activeMapId === target.id) {

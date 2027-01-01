@@ -100,6 +100,7 @@
   });
 
   const canModifySelected = $derived(selectedNonRootNodes.length > 0);
+  const canCopySelected = $derived(selectedNodes.length > 0);
 
   function persist() {
     savePersistedState({
@@ -254,6 +255,21 @@
     selectedNodeIds = [];
     isMultiSelectMode = false;
     showToast(count === 1 ? `„${selectedNonRootNodes[0].text}“ gelöscht` : `${count} Knoten gelöscht`);
+  }
+
+  async function handleCopySelectedNodes() {
+    if (!activeMap || selectedNodes.length === 0) return;
+    const md = exportNodesAsMarkdown(selectedNodes);
+    internalClipboardText = md;
+    const ok = await copyTextToClipboard(md);
+    isMultiSelectMode = false;
+    showToast(
+      ok
+        ? selectedNodes.length > 1
+          ? `${selectedNodes.length} Knoten kopiert`
+          : 'In Zwischenablage kopiert'
+        : 'Kopieren fehlgeschlagen',
+    );
   }
 
   async function handleCutSelectedNodes() {
@@ -683,6 +699,19 @@
       <button
         type="button"
         class="tool-btn"
+        disabled={!canCopySelected}
+        onclick={handleCopySelectedNodes}
+        title="Markierte Knoten als Markdown kopieren"
+        aria-label="Knoten kopieren"
+      >
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
         disabled={!canModifySelected}
         onclick={handleCutSelectedNodes}
         title="Markierte Knoten & Unterknoten ausschneiden"
@@ -922,14 +951,17 @@
   .toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
     flex-shrink: 0;
   }
 
   .tool-btn {
-    min-width: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 38px;
     min-height: 48px;
-    padding: 0 6px;
+    padding: 0 4px;
     border: 1.5px solid #e2e8f0;
     border-radius: 12px;
     background: #ffffff;

@@ -190,3 +190,30 @@ export function computeTreeLayout(
     },
   };
 }
+
+export interface FitCameraResult {
+  panX: number;
+  panY: number;
+  scale: number;
+}
+
+export function computeFitCamera(
+  bounds: TreeLayout['bounds'],
+  viewportWidth: number,
+  viewportHeight: number,
+  minScale = 0.25,
+  maxScale = 1.1,
+  padding = 32,
+): FitCameraResult {
+  const availW = Math.max(80, viewportWidth - padding * 2);
+  const availH = Math.max(80, viewportHeight - padding * 2);
+  const rawScale = Math.min(
+    maxScale,
+    availW / Math.max(1, bounds.width),
+    availH / Math.max(1, bounds.height),
+  );
+  const scale = Math.min(maxScale, Math.max(minScale, rawScale));
+  const panX = padding - bounds.minX * scale + Math.max(0, (availW - bounds.width * scale) / 2);
+  const panY = padding - bounds.minY * scale + Math.max(0, (availH - bounds.height * scale) / 2);
+  return { panX, panY, scale };
+}

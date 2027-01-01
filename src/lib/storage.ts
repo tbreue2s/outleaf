@@ -17,17 +17,13 @@ const GUIDE_MARKDOWN = `Outleaf – Anleitung
   - Button ⌖: Ansicht zentrieren
 - Auf- & Zuklappen
   - Kurzer Klick: Knoten auswählen; erneuter Klick auf ausgewählten Knoten klappt auf oder zu
-  - Untere Leiste: „Ast auf“ / „Ast zu“ für einzelne oder mehrere Äste
-  - Obere Leiste: „Alle auf“ / „Alle zu“ für die gesamte Mindmap
+  - Obere Leiste ⊞ / ⊟: Markierten Knoten (bzw. Fokus-Unterbaum) komplett auf- oder zuklappen
   - Zuklappen zentriert den Knoten automatisch
-- Auswählen, Bearbeiten & Verschieben
-  - Unten bei Auswahl: + Kind, Bearbeiten, Fokus, Kopieren, Ausschneiden, Einfügen, Löschen
-  - Langer Klick (ohne Ziehen): Mehrfachauswahl derselben Ebene starten
-  - Kurzer Klick in gleicher Ebene: Weitere Knoten markieren
-  - Kurzer Klick in andere Ebene: Mehrfachauswahl beenden
-  - Langer Klick + Ziehen: Markierte Knoten auf Zielknoten oder zwischen zwei Knoten schieben
-  - Beim Ziehen über zugeklappten Knoten: Klappt temporär auf
-  - Beim Ziehen am Bildschirmrand: Mindmap scrollt automatisch
+- Auswählen, Anlegen & Verschieben
+  - Langer Klick: 4er-Halbkreis (↑ Drüber, ⇄ Verschieben, ↳ Kind, ↓ Drunter) – wischen oder antippen
+  - ⇄ Verschieben: Weiterziehen für Drag-and-Drop, oder direkt loslassen für „Zielknoten antippen“
+  - ☑ oben: Mehrfachauswahl-Modus (Checkboxen, Tippen wählt mehrere Knoten derselben Ebene)
+  - Unten bei Auswahl: + Kind, Bearbeiten, Fokus, Kopieren, Markdown, Ausschneiden, Einfügen, Löschen
 - Suche, Fokus & Mindmaps
   - Lupe 🔍 oben: Suche mit „Weiter“/„Zurück“ & temporärem Aufklappen
   - „Fokus“: Isoliert den ausgewählten Unterbaum mit eigenem Root
@@ -65,8 +61,10 @@ function ensureGuideMindmap(maps: Mindmap[]): Mindmap[] {
   if (existingIndex !== -1) {
     const existing = filtered[existingIndex];
     const hasPromptBranch = existing.root.children.some((c) => c.text === 'KI-Recherche-Prompt');
-    const hasSearchBranch = existing.root.children.some((c) => c.text === 'Suche, Fokus & Mindmaps');
-    if (hasPromptBranch && hasSearchBranch) {
+    const hasRadialGuide = existing.root.children.some((c) =>
+      c.children.some((sub) => sub.text.includes('4er-Halbkreis')),
+    );
+    if (hasPromptBranch && hasRadialGuide) {
       return filtered;
     }
     const updated = [...filtered];

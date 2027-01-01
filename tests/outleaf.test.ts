@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeFitCamera, computeTreeLayout } from '../src/lib/layout';
 import {
   exportNodesAsMarkdown,
   exportSubtreeAsMarkdown,
@@ -6,6 +7,7 @@ import {
   parseMarkdown,
   resolveSubtreeImport,
 } from '../src/lib/parser';
+import { computeRadialMenuLayout, isCreateRadialSlot } from '../src/lib/radialMenu';
 import {
   addChildToNode,
   addSiblingAfterNode,
@@ -20,6 +22,8 @@ import {
   findMatchingNodeIds,
   findNodeById,
   getNodeDepth,
+  insertNodesAbove,
+  insertNodesBelow,
   isNodeOrDescendant,
   moveNodesToParentAtIndex,
   moveNodesToTarget,
@@ -482,5 +486,107 @@ describe('Search, Temporary Expand & Focus Helpers', () => {
     const allOpen = expandAllNodes(root);
     expect(allOpen.collapsed).toBe(false);
     expect(allOpen.children[0].collapsed).toBe(false);
+  });
+
+  it('inserts nodes above, below, and as child while protecting root from siblings', () => {
+    const parsed = parseMarkdown(`Root
+- Alpha
+- Beta`);
+    let root = parsed.root;
+    const alpha = root.children[0];
+
+    // Root protection: cannot insert siblings above or below Root
+    expect(
+      insertNodesAbove(root, root.id, [{ id: 'x', text: 'X', children: [], collapsed: true }]),
+    ).toBe(root);
+    expect(
+      insertNodesBelow(root, root.id, [{ id: 'x', text: 'X', children: [], collapsed: true }]),
+    ).toBe(root);
+
+    // Insert multiple clipboard nodes above Alpha
+    root = insertNodesAbove(root, alpha.id, [
+      { id: 'c1', text: 'Clip 1', children: [], collapsed: true },
+      { id: 'c2', text: 'Clip 2', children: [], collapsed: true },
+    ]);
+    expect(root.children.map((c) => c.text)).toEqual(['Clip 1', 'Clip 2', 'Alpha', 'Beta']);
+
+    // Insert below Alpha
+    root = insertNodesBelow(root, alpha.id, [
+      { id: 'c3', text: 'Clip 3', children: [], collapsed: true },
+    ]);
+    expect(root.children.map((c) => c.text)).toEqual([
+      'Clip 1',
+      'Clip 2',
+      'Alpha',
+      'Clip 3',
+      'Beta',
+    ]);
+
+    // Insert as child of Alpha
+    root = appendChildrenToNode(root, alpha.id, [
+      { id: 'c4', text: 'Clip Child', children: [], collapsed: true },
+    ]);
+    const updatedAlpha = findNodeById(root, alpha.id)!;
+    expect(updatedAlpha.collapsed).toBe(false);
+    expect(updatedAlpha.children.map((c) => c.text)).toEqual(['Clip Child']);
+  });
+
+  it('computes radial menu layout with right-side mirroring near left edge and separates create vs move', () => {
+    // Near left edge (Root node) -> mirrors to right
+    const leftEdgeMenu = computeRadialMenuLayout({
+      anchorX: 40,
+      anchorY: 300,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      isRoot: true,
+    });
+    expect(leftEdgeMenu.side).toBe('right');
+    expect(leftEdgeMenu.slots.every((s) => s.x >= 28 && s.x <= 390 - 28)).toBe(true);
+    expect(leftEdgeMenu.slots.find((s) => s.id === 'child')?.enabled).toBe(true);
+    expect(leftEdgeMenu.slots.find((s) => s.id === 'above')?.enabled).toBe(false);
+    expect(leftEdgeMenu.slots.find((s) => s.id === 'move')?.enabled).toBe(false);
+
+    // Sufficient space on left -> left semicircle
+    const normalMenu = computeRadialMenuLayout({
+      anchorX: 280,
+      anchorY: 400,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      isRoot: false,
+    });
+    expect(normalMenu.side).toBe('left');
+    expect(normalMenu.slots.every((s) => s.enabled)).toBe(true);
+    expect(isCreateRadialSlot('above')).toBe(true);
+    expect(isCreateRadialSlot('below')).toBe(true);
+    expect(isCreateRadialSlot('child')).toBe(true);
+    expect(isCreateRadialSlot('move')).toBe(false);
+  });
+
+  it('scopes focus expand/collapse to focused subtree and enforces fit-to-view left padding', () => {
+    const parsed = parseMarkdown(`Root
+- FocusBranch
+  - Sub 1
+    - Deep 1
+- OtherBranch
+  - Other Sub`);
+    let root = parsed.root;
+    const focusBranch = root.children[0];
+
+    // Expand only inside FocusBranch; OtherBranch remains collapsed
+    root = expandSubtreeRecursive(root, focusBranch.id);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(false);
+    expect(root.children[1].collapsed).toBe(true);
+
+    // Collapse only inside FocusBranch
+    root = collapseSubtreeRecursive(root, focusBranch.id);
+    expect(root.children[0].collapsed).toBe(true);
+    expect(root.children[0].children[0].collapsed).toBe(true);
+
+    // Fit-to-View padding keeps Root left edge >= 32 px inside viewport
+    const layout = computeTreeLayout(root, new Map());
+    const cam = computeFitCamera(layout.bounds, 360, 640, 0.25, 1.1, 32);
+    const screenLeftX = layout.bounds.minX * cam.scale + cam.panX;
+    expect(screenLeftX).toBeGreaterThanOrEqual(32);
   });
 });

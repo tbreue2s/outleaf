@@ -364,17 +364,43 @@ export function addSiblingAfterNode(
   siblingId: string,
   newSibling: TreeNode,
 ): TreeNode {
-  if (root.id === siblingId) {
+  return insertNodesRelative(root, siblingId, [newSibling], 'after');
+}
+
+export function insertNodesAbove(
+  root: TreeNode,
+  siblingId: string,
+  nodesToInsert: TreeNode[],
+): TreeNode {
+  return insertNodesRelative(root, siblingId, nodesToInsert, 'before');
+}
+
+export function insertNodesBelow(
+  root: TreeNode,
+  siblingId: string,
+  nodesToInsert: TreeNode[],
+): TreeNode {
+  return insertNodesRelative(root, siblingId, nodesToInsert, 'after');
+}
+
+function insertNodesRelative(
+  root: TreeNode,
+  siblingId: string,
+  nodesToInsert: TreeNode[],
+  position: 'before' | 'after',
+): TreeNode {
+  if (root.id === siblingId || nodesToInsert.length === 0) {
     return root;
   }
 
   function visit(node: TreeNode): TreeNode {
     const idx = node.children.findIndex((c) => c.id === siblingId);
     if (idx !== -1) {
+      const insertAt = position === 'before' ? idx : idx + 1;
       const nextChildren = [
-        ...node.children.slice(0, idx + 1),
-        newSibling,
-        ...node.children.slice(idx + 1),
+        ...node.children.slice(0, insertAt),
+        ...nodesToInsert,
+        ...node.children.slice(insertAt),
       ];
       return { ...node, children: nextChildren };
     }

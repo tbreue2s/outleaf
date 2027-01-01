@@ -36,18 +36,19 @@
     addChildToNode,
     addSiblingAfterNode,
     appendChildrenToNode,
+    canMoveNodesToTarget,
     cloneTree,
     cloneTreeWithNewIds,
-    collapseAllNodes,
     collapseSubtreeRecursive,
     collectNodesInOrder,
     deleteNodesByIds,
-    expandAllNodes,
     expandPathForSearch,
     expandSubtreeRecursive,
     findMatchingNodeIds,
     findNodeById,
     getNodeDepth,
+    insertNodesAbove,
+    insertNodesBelow,
     isNodeOrDescendant,
     moveNodesToParentAtIndex,
     moveNodesToTarget,
@@ -70,12 +71,14 @@
   let showMapManager = $state(false);
   let saveTargetMap: Mindmap | null = $state(null);
   let deleteTargetMap: Mindmap | null = $state(null);
-  let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
   let editModalState: { mode: NodeEditMode; node: TreeNode } | null = $state(null);
 
   let selectedNodeIds: string[] = $state([]);
   let isMultiSelectMode = $state(false);
+  let pickMoveSourceIds: string[] = $state([]);
+
+  let internalClipboardNodes: TreeNode[] = $state([]);
   let internalClipboardText = $state('');
 
   // Focus Mode state
@@ -130,6 +133,10 @@
     return collectNodesInOrder(activeMap.root, set);
   });
 
+  const singleSelectedNode = $derived(
+    !isMultiSelectMode && selectedNodes.length === 1 ? selectedNodes[0] : null,
+  );
+
   const selectedNonRootNodes = $derived.by(() => {
     if (!activeMap) return [];
     const effectiveRootId = focusedNode?.id ?? activeMap.root.id;
@@ -138,7 +145,9 @@
 
   const canModifySelected = $derived(selectedNonRootNodes.length > 0);
   const canCopySelected = $derived(selectedNodes.length > 0);
-  const hasClipboard = $derived(internalClipboardText.trim().length > 0);
+  const hasClipboard = $derived(
+    internalClipboardNodes.length > 0 || internalClipboardText.trim().length > 0,
+  );
 
   const searchMatches = $derived.by(() => {
     if (!activeMap || !searchOpen || !searchQuery.trim()) return [];
@@ -208,7 +217,6 @@
 
     restorePreviousSearchPath();
 
-    // If match is outside current focus subtree, exit focus cleanly
     if (focusedNode && !isNodeOrDescendant(focusedNode, matchId)) {
       focusedNodeId = null;
       preFocusCamera = null;
@@ -317,21 +325,31 @@
     selectedNodeIds = [nodeId];
   }
 
+  function handleToggleMultiSelectMode() {
+    isMultiSelectMode = !isMultiSelectMode;
+    if (isMultiSelectMode) {
+      pickMoveSourceIds = [];
+      showToast('Mehrfachauswahl aktiv · Knoten antippen');
+    }
+  }
+
   function handleShortTapNode(nodeId: string) {
     if (!activeMap) return;
-    if (isMultiSelectMode) {
-      const newDepth = getNodeDepth(activeMap.root, nodeId);
-      const currentDepth =
-        selectedNodeIds.length > 0 ? getNodeDepth(activeMap.root, selectedNodeIds[0]) : newDepth;
 
-      if (currentDepth === newDepth) {
-        toggleMultiSelectNode(nodeId);
+    if (pickMoveSourceIds.length > 0) {
+      const sourceSet = new Set(pickMoveSourceIds);
+      if (!canMoveNodesToTarget(activeMap.root, sourceSet, nodeId)) {
+        showToast('Kann nicht in sich selbst verschoben werden');
         return;
       }
+      const moving = [...pickMoveSourceIds];
+      pickMoveSourceIds = [];
+      handleDropNodes(moving, nodeId);
+      return;
+    }
 
-      isMultiSelectMode = false;
-      selectedNodeIds = [nodeId];
-      keepSearchPathIfActive();
+    if (isMultiSelectMode) {
+      toggleMultiSelectNode(nodeId);
       return;
     }
 
@@ -357,60 +375,60 @@
     }
   }
 
-  function handleEnterMultiSelect(nodeId: string) {
+  function handleRadialCreate(nodeId: string, position: 'above' | 'below' | 'child') {
     if (!activeMap) return;
-    isMultiSelectMode = true;
-    const newDepth = getNodeDepth(activeMap.root, nodeId);
-    const currentDepth =
-      selectedNodeIds.length > 0 ? getNodeDepth(activeMap.root, selectedNodeIds[0]) : -1;
-    if (currentDepth === newDepth && !selectedNodeIds.includes(nodeId)) {
-      selectedNodeIds = [...selectedNodeIds, nodeId];
-    } else {
-      selectedNodeIds = [nodeId];
-    }
-    showToast('Mehrfachauswahl aktiv · Tippen zum Wählen');
+    const node = findNodeById(activeMap.root, nodeId);
+    if (!node) return;
+    const mode: NodeEditMode =
+      position === 'above' ? 'add-above' : position === 'below' ? 'add-below' : 'add-child';
+    openNodeEditModal(mode, node);
+  }
+
+  function handleStartPickMoveTarget(nodeId: string) {
+    if (!activeMap) return;
+    const rawIds = selectedNodeIds.includes(nodeId) ? selectedNodeIds : [nodeId];
+    const effectiveRootId = focusedNode?.id ?? activeMap.root.id;
+    const movable = rawIds.filter((id) => id !== activeMap.root.id && id !== effectiveRootId);
+    if (movable.length === 0) return;
+    pickMoveSourceIds = movable;
   }
 
   function handleClearSelection() {
+    if (pickMoveSourceIds.length > 0) return;
     selectedNodeIds = [];
-    isMultiSelectMode = false;
+    if (isMultiSelectMode) {
+      isMultiSelectMode = false;
+    }
   }
 
   function handleBranchExpandOrCollapse(expand: boolean) {
-    if (!activeMap || selectedNodes.length === 0) return;
-    const ids = selectedNodes.map((n) => n.id);
+    if (!activeMap) return;
+    const effectiveRoot = focusedNode ?? activeMap.root;
+    const targets =
+      selectedNodes.length > 0
+        ? selectedNodes.filter((n) => !focusedNode || isNodeOrDescendant(focusedNode, n.id))
+        : [effectiveRoot];
+    const targetIds = targets.length > 0 ? targets.map((n) => n.id) : [effectiveRoot.id];
+
+    keepSearchPathIfActive();
     if (searchOpen) {
-      ids.forEach((id) => searchManualModifiedIds.add(id));
+      targetIds.forEach((id) => searchManualModifiedIds.add(id));
     }
-    pushTreeUndo(expand ? 'Ast aufklappen' : 'Ast zuklappen');
+
+    pushTreeUndo(expand ? 'Alle aufklappen' : 'Alle zuklappen');
     updateActiveRoot((root) => {
       let next = root;
-      for (const id of ids) {
+      for (const id of targetIds) {
         next = expand ? expandSubtreeRecursive(next, id) : collapseSubtreeRecursive(next, id);
       }
       return next;
     });
-    if (!expand && ids.length === 1) {
-      void canvasRef?.centerOnNode(ids[0]);
+
+    if (targetIds.length === 1 && !expand) {
+      void canvasRef?.centerOnNode(targetIds[0]);
+    } else if (targetIds.length === 1 && targetIds[0] === effectiveRoot.id) {
+      requestAnimationFrame(() => void canvasRef?.fitToView());
     }
-  }
-
-  function handleGlobalExpandAll() {
-    if (!activeMap) return;
-    keepSearchPathIfActive();
-    pushTreeUndo('Alle aufklappen');
-    updateActiveRoot((root) => expandAllNodes(root));
-    requestAnimationFrame(() => void canvasRef?.fitToView());
-  }
-
-  function handleGlobalCollapseAll() {
-    if (!activeMap) return;
-    keepSearchPathIfActive();
-    pushTreeUndo('Alle zuklappen');
-    updateActiveRoot((root) => collapseAllNodes(root));
-    selectedNodeIds = [focusedNode?.id ?? activeMap.root.id];
-    isMultiSelectMode = false;
-    requestAnimationFrame(() => void canvasRef?.fitToView());
   }
 
   function handleTempExpandNode(nodeId: string, collapsed: boolean) {
@@ -486,25 +504,32 @@
     );
   }
 
-  async function handleCopySelectedNodes() {
+  function handleCopyInternalNodes() {
+    if (!activeMap || selectedNodes.length === 0) return;
+    internalClipboardNodes = selectedNodes.map(cloneTree);
+    internalClipboardText = exportNodesAsMarkdown(selectedNodes);
+    isMultiSelectMode = false;
+    showToast(
+      selectedNodes.length > 1
+        ? `${selectedNodes.length} Knoten intern kopiert`
+        : `„${selectedNodes[0].text}“ intern kopiert`,
+    );
+  }
+
+  async function handleExportMarkdownSelected() {
     if (!activeMap || selectedNodes.length === 0) return;
     const md = exportNodesAsMarkdown(selectedNodes);
     internalClipboardText = md;
     const ok = await copyTextToClipboard(md);
     isMultiSelectMode = false;
-    showToast(
-      ok
-        ? selectedNodes.length > 1
-          ? `${selectedNodes.length} Knoten kopiert`
-          : 'In Zwischenablage kopiert'
-        : 'Kopieren fehlgeschlagen',
-    );
+    showToast(ok ? 'Als Markdown kopiert' : 'Kopieren fehlgeschlagen');
   }
 
   async function handleCutSelectedNodes() {
     if (!activeMap || selectedNonRootNodes.length === 0) return;
     const nodesToCut = selectedNonRootNodes;
     const md = exportNodesAsMarkdown(nodesToCut);
+    internalClipboardNodes = nodesToCut.map(cloneTree);
     internalClipboardText = md;
     await copyTextToClipboard(md);
 
@@ -526,49 +551,55 @@
     if (!activeMap) return;
     const targets = selectedNodes.length > 0 ? selectedNodes : [displayRoot ?? activeMap.root];
 
-    const systemText = await readTextFromClipboard();
-    const rawText =
-      systemText && systemText.trim().length > 0 ? systemText : internalClipboardText;
+    let baseNodes: TreeNode[] = [];
+    if (internalClipboardNodes.length > 0) {
+      baseNodes = internalClipboardNodes.map(cloneTreeWithNewIds);
+    } else {
+      const systemText = await readTextFromClipboard();
+      const rawText =
+        systemText && systemText.trim().length > 0 ? systemText : internalClipboardText;
 
-    if (!rawText || !rawText.trim()) {
-      showToast('Zwischenablage ist leer oder nicht lesbar');
-      return;
-    }
-
-    try {
-      const inspection = inspectSubtreePaste(rawText);
-      const baseNodes =
-        inspection.kind === 'heading-with-bullets'
-          ? resolveSubtreeImport(inspection, 'wrap-heading')
-          : resolveSubtreeImport(inspection);
-
-      if (baseNodes.length === 0) {
-        showToast('Keine gültigen Knoten in der Zwischenablage');
+      if (!rawText || !rawText.trim()) {
+        showToast('Zwischenablage ist leer oder nicht lesbar');
         return;
       }
 
-      pushTreeUndo(
-        targets.length === 1
-          ? `Unter „${targets[0].text}“ einfügen`
-          : `Unter ${targets.length} Knoten einfügen`,
-      );
-      updateActiveRoot((root) => {
-        let next = root;
-        targets.forEach((t, idx) => {
-          const nodesForTarget = idx === 0 ? baseNodes : baseNodes.map(cloneTreeWithNewIds);
-          next = appendChildrenToNode(next, t.id, nodesForTarget);
-        });
-        return next;
-      });
-      isMultiSelectMode = false;
-      const msg =
-        targets.length === 1
-          ? `${baseNodes.length} Knoten unter ‚${targets[0].text}‘ eingefügt`
-          : `${baseNodes.length} Knoten unter ${targets.length} Knoten eingefügt`;
-      showToast(msg, { showUndo: true, durationMs: 3500 });
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Einfügen fehlgeschlagen');
+      try {
+        const inspection = inspectSubtreePaste(rawText);
+        baseNodes =
+          inspection.kind === 'heading-with-bullets'
+            ? resolveSubtreeImport(inspection, 'wrap-heading')
+            : resolveSubtreeImport(inspection);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Einfügen fehlgeschlagen');
+        return;
+      }
     }
+
+    if (baseNodes.length === 0) {
+      showToast('Keine gültigen Knoten in der Zwischenablage');
+      return;
+    }
+
+    pushTreeUndo(
+      targets.length === 1
+        ? `Unter „${targets[0].text}“ einfügen`
+        : `Unter ${targets.length} Knoten einfügen`,
+    );
+    updateActiveRoot((root) => {
+      let next = root;
+      targets.forEach((t, idx) => {
+        const nodesForTarget = idx === 0 ? baseNodes : baseNodes.map(cloneTreeWithNewIds);
+        next = appendChildrenToNode(next, t.id, nodesForTarget);
+      });
+      return next;
+    });
+    isMultiSelectMode = false;
+    const msg =
+      targets.length === 1
+        ? `${baseNodes.length} Knoten unter ‚${targets[0].text}‘ eingefügt`
+        : `${baseNodes.length} Knoten unter ${targets.length} Knoten eingefügt`;
+    showToast(msg, { showUndo: true, durationMs: 3500 });
   }
 
   function openNodeEditModal(mode: NodeEditMode, node: TreeNode) {
@@ -596,13 +627,43 @@
     if (mode === 'add-child') {
       pushTreeUndo(`Kind unter „${node.text}“ anlegen`);
       updateActiveRoot((root) => addChildToNode(root, node.id, newNode));
+    } else if (mode === 'add-above') {
+      pushTreeUndo(`Knoten über „${node.text}“ anlegen`);
+      updateActiveRoot((root) => insertNodesAbove(root, node.id, [newNode]));
     } else {
-      pushTreeUndo(`Geschwister nach „${node.text}“ anlegen`);
+      pushTreeUndo(`Knoten unterhalb „${node.text}“ anlegen`);
       updateActiveRoot((root) => addSiblingAfterNode(root, node.id, newNode));
     }
     selectedNodeIds = [newNode.id];
     await tick();
     await canvasRef?.centerOnNode(newNode.id);
+  }
+
+  async function handlePasteInternalInModal() {
+    if (!activeMap || !editModalState || internalClipboardNodes.length === 0) return;
+    const { mode, node } = editModalState;
+    editModalState = null;
+
+    const freshNodes = internalClipboardNodes.map(cloneTreeWithNewIds);
+    if (mode === 'add-child') {
+      pushTreeUndo(`Unter „${node.text}“ einfügen`);
+      updateActiveRoot((root) => appendChildrenToNode(root, node.id, freshNodes));
+    } else if (mode === 'add-above') {
+      pushTreeUndo(`Über „${node.text}“ einfügen`);
+      updateActiveRoot((root) => insertNodesAbove(root, node.id, freshNodes));
+    } else {
+      pushTreeUndo(`Unterhalb „${node.text}“ einfügen`);
+      updateActiveRoot((root) => insertNodesBelow(root, node.id, freshNodes));
+    }
+
+    const posLabel =
+      mode === 'add-child' ? 'unter' : mode === 'add-above' ? 'über' : 'unterhalb von';
+    showToast(`${freshNodes.length} Knoten ${posLabel} ‚${node.text}‘ eingefügt`, {
+      showUndo: true,
+      durationMs: 3500,
+    });
+    await tick();
+    await canvasRef?.centerOnNode(freshNodes[0].id);
   }
 
   async function applyHistoryEntry(
@@ -632,6 +693,7 @@
       activeMapId = entry.mapId;
       selectedNodeIds = entry.selectedNodeIds;
       isMultiSelectMode = false;
+      pickMoveSourceIds = [];
       if (focusedNodeId && !findNodeById(entry.root, focusedNodeId)) {
         focusedNodeId = null;
         preFocusCamera = null;
@@ -730,6 +792,7 @@
     activeMapId = newMap.id;
     selectedNodeIds = [];
     isMultiSelectMode = false;
+    pickMoveSourceIds = [];
     focusedNodeId = null;
     preFocusCamera = null;
     closeSearch(true);
@@ -744,6 +807,7 @@
     activeMapId = id;
     selectedNodeIds = [];
     isMultiSelectMode = false;
+    pickMoveSourceIds = [];
     focusedNodeId = null;
     preFocusCamera = null;
     closeSearch(true);
@@ -818,6 +882,7 @@
     }
     selectedNodeIds = [];
     isMultiSelectMode = false;
+    pickMoveSourceIds = [];
     focusedNodeId = null;
     preFocusCamera = null;
     persist();
@@ -920,22 +985,6 @@
     }
   }
 
-  async function handleCopyFromMenu(node: TreeNode) {
-    const isMulti = selectedNodes.length > 1 && selectedNodeIds.includes(node.id);
-    const md = isMulti ? exportNodesAsMarkdown(selectedNodes) : exportSubtreeAsMarkdown(node);
-    internalClipboardText = md;
-    const ok = await copyTextToClipboard(md);
-    activeMenuNode = null;
-    isMultiSelectMode = false;
-    showToast(
-      ok
-        ? isMulti
-          ? `${selectedNodes.length} Knoten kopiert`
-          : 'In Zwischenablage kopiert'
-        : 'Kopieren fehlgeschlagen',
-    );
-  }
-
   function handleImportSubtree(newNodes: TreeNode[]) {
     if (!activeMap || !importTargetNode) return;
     const targetId = importTargetNode.id;
@@ -963,7 +1012,6 @@
       showMapManager ||
       saveTargetMap ||
       deleteTargetMap ||
-      activeMenuNode ||
       importTargetNode ||
       editModalState
     ) {
@@ -976,6 +1024,11 @@
       return;
     }
 
+    if (e.key === 'Escape' && pickMoveSourceIds.length > 0) {
+      pickMoveSourceIds = [];
+      return;
+    }
+
     if (selectedNodes.length !== 1) return;
     const current = selectedNodes[0];
 
@@ -985,7 +1038,7 @@
     } else if (e.key === 'Enter') {
       if (activeMap && current.id !== activeMap.root.id && current.id !== focusedNode?.id) {
         e.preventDefault();
-        openNodeEditModal('add-sibling', current);
+        openNodeEditModal('add-below', current);
       }
     } else if (e.key === 'F2') {
       e.preventDefault();
@@ -1025,6 +1078,15 @@
       </button>
       <button
         type="button"
+        class={['tool-btn', isMultiSelectMode && 'is-active']}
+        onclick={handleToggleMultiSelectMode}
+        title="Mehrfachauswahl umschalten"
+        aria-label="Mehrfachauswahl"
+      >
+        ☑
+      </button>
+      <button
+        type="button"
         class="tool-btn"
         onclick={() => canvasRef?.fitToView()}
         title="Zentrieren / Fit-to-View"
@@ -1035,8 +1097,8 @@
       <button
         type="button"
         class="tool-btn"
-        onclick={handleGlobalExpandAll}
-        title="Alle aufklappen"
+        onclick={() => handleBranchExpandOrCollapse(true)}
+        title="Auswahl (bzw. Fokus) komplett aufklappen"
         aria-label="Alle aufklappen"
       >
         ⊞
@@ -1044,11 +1106,53 @@
       <button
         type="button"
         class="tool-btn"
-        onclick={handleGlobalCollapseAll}
-        title="Alle zuklappen"
+        onclick={() => handleBranchExpandOrCollapse(false)}
+        title="Auswahl (bzw. Fokus) komplett zuklappen"
         aria-label="Alle zuklappen"
       >
         ⊟
+      </button>
+      <button
+        type="button"
+        class="tool-btn danger"
+        disabled={!canModifySelected}
+        onclick={handleDeleteSelectedNodes}
+        title="Markierte Knoten löschen"
+        aria-label="Löschen"
+      >
+        🗑
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
+        disabled={!canCopySelected}
+        onclick={handleCopyInternalNodes}
+        title="Markierte Knoten kopieren"
+        aria-label="Kopieren"
+      >
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
+        disabled={!canModifySelected}
+        onclick={handleCutSelectedNodes}
+        title="Markierte Knoten ausschneiden"
+        aria-label="Ausschneiden"
+      >
+        ✂
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={handlePasteUnderSelected}
+        title="Aus Zwischenablage einfügen"
+        aria-label="Einfügen"
+      >
+        📋
       </button>
       <button
         type="button"
@@ -1127,6 +1231,15 @@
     </div>
   {/if}
 
+  {#if pickMoveSourceIds.length > 0}
+    <div class="pick-move-banner">
+      <span>Zielknoten antippen ({pickMoveSourceIds.length} gewählt)</span>
+      <button type="button" class="focus-exit-btn" onclick={() => (pickMoveSourceIds = [])}>
+        Abbrechen
+      </button>
+    </div>
+  {/if}
+
   <input
     bind:this={fileInputRef}
     type="file"
@@ -1143,16 +1256,14 @@
           root={displayRoot}
           {selectedNodeIds}
           {isMultiSelectMode}
+          pickMoveActive={pickMoveSourceIds.length > 0}
           onShortTapNode={handleShortTapNode}
-          onEnterMultiSelect={handleEnterMultiSelect}
+          onRadialCreate={handleRadialCreate}
+          onStartPickMoveTarget={handleStartPickMoveTarget}
           onTempExpandNode={handleTempExpandNode}
           onDropNodes={handleDropNodes}
           onDropNodesBetween={handleDropNodesBetween}
           onClearSelection={handleClearSelection}
-          onOpenNodeMenu={(node) => {
-            selectedNodeIds = [node.id];
-            activeMenuNode = node;
-          }}
         />
       {/key}
     {/if}
@@ -1165,24 +1276,8 @@
         <button
           type="button"
           class="ctx-btn"
-          disabled={selectedNodes.length === 0}
-          onclick={() => handleBranchExpandOrCollapse(true)}
-        >
-          Ast auf
-        </button>
-        <button
-          type="button"
-          class="ctx-btn"
-          disabled={selectedNodes.length === 0}
-          onclick={() => handleBranchExpandOrCollapse(false)}
-        >
-          Ast zu
-        </button>
-        <button
-          type="button"
-          class="ctx-btn"
           disabled={!canCopySelected}
-          onclick={handleCopySelectedNodes}
+          onclick={handleCopyInternalNodes}
         >
           Kopieren
         </button>
@@ -1209,43 +1304,26 @@
         >
           Fertig
         </button>
-      {:else if selectedNodes.length === 1}
-        {@const sel = selectedNodes[0]}
+      {:else if singleSelectedNode}
         <button
           type="button"
           class="ctx-btn primary"
-          onclick={() => openNodeEditModal('add-child', sel)}
+          onclick={() => singleSelectedNode && openNodeEditModal('add-child', singleSelectedNode)}
         >
           + Kind
         </button>
         <button
           type="button"
           class="ctx-btn"
-          onclick={() => openNodeEditModal('rename', sel)}
+          onclick={() => singleSelectedNode && openNodeEditModal('rename', singleSelectedNode)}
         >
           ✎ Bearbeiten
         </button>
-        {#if sel.children.length > 0}
+        {#if singleSelectedNode.id !== focusedNode?.id}
           <button
             type="button"
             class="ctx-btn"
-            onclick={() => handleBranchExpandOrCollapse(true)}
-          >
-            Ast auf
-          </button>
-          <button
-            type="button"
-            class="ctx-btn"
-            onclick={() => handleBranchExpandOrCollapse(false)}
-          >
-            Ast zu
-          </button>
-        {/if}
-        {#if sel.id !== focusedNode?.id}
-          <button
-            type="button"
-            class="ctx-btn"
-            onclick={() => enterFocusMode(sel.id)}
+            onclick={() => singleSelectedNode && enterFocusMode(singleSelectedNode.id)}
           >
             Fokus
           </button>
@@ -1253,9 +1331,16 @@
         <button
           type="button"
           class="ctx-btn"
-          onclick={handleCopySelectedNodes}
+          onclick={handleCopyInternalNodes}
         >
           Kopieren
+        </button>
+        <button
+          type="button"
+          class="ctx-btn"
+          onclick={handleExportMarkdownSelected}
+        >
+          Markdown
         </button>
         <button
           type="button"
@@ -1276,6 +1361,15 @@
         {/if}
         <button
           type="button"
+          class="ctx-btn"
+          onclick={() => {
+            if (singleSelectedNode) importTargetNode = singleSelectedNode;
+          }}
+        >
+          MD-Import
+        </button>
+        <button
+          type="button"
           class="ctx-btn danger"
           disabled={!canModifySelected}
           onclick={handleDeleteSelectedNodes}
@@ -1286,105 +1380,14 @@
     </nav>
   {/if}
 
-  {#if activeMenuNode}
-    <div
-      class="modal-backdrop"
-      role="presentation"
-      onclick={() => (activeMenuNode = null)}
-    >
-      <div
-        class="modal-card action-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="node-sheet-title"
-        tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.key === 'Escape' && (activeMenuNode = null)}
-      >
-        <div class="modal-header">
-          <h2 id="node-sheet-title" class="sheet-title">{activeMenuNode.text}</h2>
-          <button
-            type="button"
-            class="icon-close-btn"
-            aria-label="Schließen"
-            onclick={() => (activeMenuNode = null)}
-          >
-            ✕
-          </button>
-        </div>
-        <div class="modal-body">
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={() => {
-              const target = activeMenuNode;
-              activeMenuNode = null;
-              if (target) openNodeEditModal('add-child', target);
-            }}
-          >
-            <span>+ Kind anlegen</span>
-            <span class="sheet-sub">Neuen Unterknoten direkt erstellen</span>
-          </button>
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={() => {
-              const target = activeMenuNode;
-              activeMenuNode = null;
-              if (target) openNodeEditModal('rename', target);
-            }}
-          >
-            <span>Bearbeiten</span>
-            <span class="sheet-sub">Knotentext ändern</span>
-          </button>
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={() => {
-              const target = activeMenuNode;
-              activeMenuNode = null;
-              if (target) enterFocusMode(target.id);
-            }}
-          >
-            <span>Fokus</span>
-            <span class="sheet-sub">Nur diesen Unterbaum anzeigen</span>
-          </button>
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={() => {
-              importTargetNode = activeMenuNode;
-              activeMenuNode = null;
-            }}
-          >
-            <span>Unterknoten einfügen (Markdown)</span>
-            <span class="sheet-sub">Markdown hinten anhängen</span>
-          </button>
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={() => activeMenuNode && handleCopyFromMenu(activeMenuNode)}
-          >
-            <span>
-              {#if selectedNodes.length > 1 && selectedNodeIds.includes(activeMenuNode.id)}
-                Auswahl ({selectedNodes.length}) als Markdown kopieren
-              {:else}
-                Als Markdown kopieren
-              {/if}
-            </span>
-            <span class="sheet-sub">Relativ als Markdown-Outline</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
-
   {#if editModalState}
     <NodeEditModal
       mode={editModalState.mode}
       targetText={editModalState.node.text}
+      internalClipboardCount={internalClipboardNodes.length}
       onClose={() => (editModalState = null)}
       onSave={handleSaveNodeEdit}
+      onPasteInternalNodes={handlePasteInternalInModal}
     />
   {/if}
 
@@ -1466,7 +1469,6 @@
     z-index: 20;
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 6px;
     padding: 6px 8px;
     background: #ffffff;
@@ -1474,9 +1476,10 @@
   }
 
   .map-switcher-btn {
-    flex: 1;
-    min-width: 72px;
-    min-height: 48px;
+    flex: 0 1 auto;
+    min-width: 84px;
+    max-width: 140px;
+    min-height: 44px;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1485,15 +1488,15 @@
     border-radius: 12px;
     background: #f8fafc;
     color: #0f172a;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 700;
     cursor: pointer;
     touch-action: manipulation;
   }
 
   .app-dot {
-    width: 9px;
-    height: 9px;
+    width: 8px;
+    height: 8px;
     border-radius: 999px;
     background: #0f766e;
     flex-shrink: 0;
@@ -1508,28 +1511,35 @@
   .chevron {
     margin-left: auto;
     color: #64748b;
-    font-size: 12px;
+    font-size: 11px;
   }
 
   .toolbar-actions {
+    flex: 1;
     display: flex;
     align-items: center;
     gap: 3px;
-    flex-shrink: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .toolbar-actions::-webkit-scrollbar {
+    display: none;
   }
 
   .tool-btn {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-width: 40px;
-    min-height: 48px;
+    min-height: 44px;
     padding: 0 6px;
     border: 1.5px solid #e2e8f0;
-    border-radius: 12px;
+    border-radius: 11px;
     background: #ffffff;
     color: #0f172a;
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 600;
     cursor: pointer;
     touch-action: manipulation;
@@ -1539,6 +1549,10 @@
     background: #f0fdfa;
     border-color: #0f766e;
     color: #0f766e;
+  }
+
+  .tool-btn.danger:not(:disabled) {
+    color: #dc2626;
   }
 
   .tool-btn:disabled {
@@ -1601,7 +1615,8 @@
     cursor: not-allowed;
   }
 
-  .focus-banner {
+  .focus-banner,
+  .pick-move-banner {
     z-index: 18;
     display: flex;
     align-items: center;
@@ -1612,6 +1627,13 @@
     border-bottom: 1px solid #99f6e4;
     color: #0f766e;
     font-size: 13px;
+    font-weight: 600;
+  }
+
+  .pick-move-banner {
+    background: #eff6ff;
+    border-bottom-color: #bfdbfe;
+    color: #1d4ed8;
   }
 
   .focus-label {
@@ -1624,10 +1646,10 @@
     flex-shrink: 0;
     min-height: 36px;
     padding: 4px 12px;
-    border: 1px solid #0f766e;
+    border: 1px solid currentColor;
     border-radius: 999px;
     background: #ffffff;
-    color: #0f766e;
+    color: inherit;
     font-size: 12px;
     font-weight: 700;
     cursor: pointer;
@@ -1708,46 +1730,6 @@
     height: 1px;
     opacity: 0;
     pointer-events: none;
-  }
-
-  .action-sheet {
-    max-width: 440px;
-  }
-
-  .sheet-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .sheet-action-btn {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    width: 100%;
-    min-height: 56px;
-    padding: 12px 14px;
-    border: 1.5px solid #e2e8f0;
-    border-radius: 12px;
-    background: #ffffff;
-    color: #0f172a;
-    font-size: 16px;
-    font-weight: 600;
-    text-align: left;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-
-  .sheet-action-btn:hover {
-    border-color: #0f766e;
-    background: #f0fdfa;
-  }
-
-  .sheet-sub {
-    font-size: 13px;
-    font-weight: 400;
-    color: #64748b;
   }
 
   .toast {

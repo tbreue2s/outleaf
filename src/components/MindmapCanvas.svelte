@@ -1024,12 +1024,6 @@
       {dragState.label}
     </div>
   {/if}
-
-  {#if !isMultiSelectMode && !plusMenu}
-    <div class="gesture-hint">
-      Tippen: Wählen/Klappen · Halten: Ziehen · Hintergrund 2×+Ziehen: Zoom
-    </div>
-  {/if}
 </div>
 
 <style>
@@ -1347,24 +1341,5 @@
     white-space: nowrap;
     box-shadow: 0 10px 24px rgba(15, 23, 42, 0.28);
     pointer-events: none;
-  }
-
-  .gesture-hint {
-    position: absolute;
-    left: 50%;
-    bottom: max(10px, env(safe-area-inset-bottom));
-    transform: translateX(-50%);
-    padding: 5px 12px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.9);
-    border: 1px solid #e2e8f0;
-    color: #475569;
-    font-size: 11px;
-    max-width: calc(100vw - 20px);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    pointer-events: none;
-    backdrop-filter: blur(6px);
   }
 </style>

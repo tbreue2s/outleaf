@@ -1121,19 +1121,27 @@
         type="button"
         class="tool-btn"
         onclick={() => handleBranchExpandOrCollapse(false)}
-        title="Auswahl (bzw. Fokus) komplett zuklappen"
+        title="Alle zuklappen"
         aria-label="Alle zuklappen"
       >
-        ⊟
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="5" y1="5" x2="5" y2="19"></line>
+          <polyline points="13 7 9 12 13 17"></polyline>
+          <polyline points="18 7 14 12 18 17"></polyline>
+        </svg>
       </button>
       <button
         type="button"
         class="tool-btn"
         onclick={() => handleBranchExpandOrCollapse(true)}
-        title="Auswahl (bzw. Fokus) komplett aufklappen"
+        title="Alle aufklappen"
         aria-label="Alle aufklappen"
       >
-        ⊞
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="5" y1="5" x2="5" y2="19"></line>
+          <polyline points="9 7 13 12 9 17"></polyline>
+          <polyline points="14 7 18 12 14 17"></polyline>
+        </svg>
       </button>
       <button
         type="button"

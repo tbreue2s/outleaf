@@ -91,6 +91,10 @@
   let searchMatchIndex = $state(0);
   let searchTempCollapsedMap = new Map<string, boolean>();
   let searchManualModifiedIds = new Set<string>();
+  let preSearchCamera: { panX: number; panY: number; scale: number } | null = null;
+  let preSearchFocusedNodeId: string | null = null;
+  let preSearchSelectedNodeIds: string[] = [];
+  let preSearchMultiSelectMode = false;
 
   const fileHandles = new Map<string, FileHandleLike>();
 
@@ -235,6 +239,10 @@
   }
 
   async function openSearch() {
+    preSearchCamera = canvasRef?.getCamera() ?? null;
+    preSearchFocusedNodeId = focusedNodeId;
+    preSearchSelectedNodeIds = [...selectedNodeIds];
+    preSearchMultiSelectMode = isMultiSelectMode;
     searchOpen = true;
     searchMatchIndex = 0;
     searchTempCollapsedMap.clear();
@@ -243,9 +251,17 @@
     searchInputRef?.focus();
   }
 
-  function closeSearch(preserveCurrentPath = false) {
+  async function closeSearch(preserveCurrentPath = false) {
+    const savedCam = preserveCurrentPath ? null : preSearchCamera;
+    const savedFocus = preserveCurrentPath ? focusedNodeId : preSearchFocusedNodeId;
+    const savedSelected = preserveCurrentPath ? selectedNodeIds : preSearchSelectedNodeIds;
+    const savedMulti = preserveCurrentPath ? isMultiSelectMode : preSearchMultiSelectMode;
+
     if (!preserveCurrentPath) {
       restorePreviousSearchPath();
+      focusedNodeId = savedFocus;
+      selectedNodeIds = [...savedSelected];
+      isMultiSelectMode = savedMulti;
     } else {
       searchTempCollapsedMap.clear();
     }
@@ -253,6 +269,12 @@
     searchOpen = false;
     searchQuery = '';
     searchMatchIndex = 0;
+    preSearchCamera = null;
+
+    if (savedCam) {
+      await tick();
+      canvasRef?.setCamera(savedCam);
+    }
   }
 
   function handleSearchInput(val: string) {
@@ -272,6 +294,7 @@
   function keepSearchPathIfActive() {
     if (searchOpen) {
       searchTempCollapsedMap.clear();
+      preSearchCamera = null;
     }
   }
 

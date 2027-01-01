@@ -8,20 +8,19 @@
     onClose: () => void;
     onSelect: (id: string) => void;
     onRename: (id: string, newTitle: string) => void;
-    onDelete: (id: string) => void;
+    onRequestDelete: (map: Mindmap) => void;
     onOpenNew: () => void;
   }
 
-  let { maps, activeMapId, onClose, onSelect, onRename, onDelete, onOpenNew }: Props = $props();
+  let { maps, activeMapId, onClose, onSelect, onRename, onRequestDelete, onOpenNew }: Props =
+    $props();
 
   let editingId: string | null = $state(null);
   let editTitle = $state('');
-  let confirmDeleteId: string | null = $state(null);
 
   function startRename(map: Mindmap) {
     editingId = map.id;
     editTitle = map.title;
-    confirmDeleteId = null;
   }
 
   function saveRename(id: string) {
@@ -83,29 +82,6 @@
                   ✕
                 </button>
               </form>
-            {:else if confirmDeleteId === map.id}
-              <div class="confirm-delete-row">
-                <span>„{map.title}“ wirklich löschen?</span>
-                <div class="confirm-btns">
-                  <button
-                    type="button"
-                    class="btn-danger btn-sm"
-                    onclick={() => {
-                      onDelete(map.id);
-                      confirmDeleteId = null;
-                    }}
-                  >
-                    Löschen
-                  </button>
-                  <button
-                    type="button"
-                    class="btn-secondary btn-sm"
-                    onclick={() => (confirmDeleteId = null)}
-                  >
-                    Abbrechen
-                  </button>
-                </div>
-              </div>
             {:else}
               <button
                 type="button"
@@ -133,7 +109,10 @@
                   class="icon-action-btn danger"
                   aria-label="Löschen"
                   title="Löschen"
-                  onclick={() => (confirmDeleteId = map.id)}
+                  onclick={() => {
+                    onClose();
+                    onRequestDelete(map);
+                  }}
                 >
                   🗑
                 </button>
@@ -226,8 +205,7 @@
     color: #dc2626;
   }
 
-  .rename-row,
-  .confirm-delete-row {
+  .rename-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -235,12 +213,6 @@
     width: 100%;
     padding: 6px;
     font-size: 14px;
-  }
-
-  .confirm-btns {
-    display: flex;
-    gap: 6px;
-    flex-shrink: 0;
   }
 
   .btn-sm {

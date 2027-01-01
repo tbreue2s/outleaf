@@ -1,11 +1,21 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import DeleteMapModal from './components/DeleteMapModal.svelte';
   import MapManagerModal from './components/MapManagerModal.svelte';
   import MindmapCanvas from './components/MindmapCanvas.svelte';
   import NewMapModal from './components/NewMapModal.svelte';
   import SaveFileModal from './components/SaveFileModal.svelte';
   import SubtreeImportModal from './components/SubtreeImportModal.svelte';
   import { copyTextToClipboard } from './lib/clipboard';
+  import {
+    canRemoveFileHandle,
+    pickOpenFileHandle,
+    pickSaveFileHandle,
+    supportsOpenPicker,
+    supportsSavePicker,
+    writeToFileHandle,
+    type FileHandleLike,
+  } from './lib/fileAccess';
   import { exportSubtreeAsMarkdown, parseMarkdown } from './lib/parser';
   import {
     createMapId,
@@ -34,12 +44,26 @@
   let showMapManager = $state(false);
   let showFileMenu = $state(false);
   let showSaveModal = $state(false);
+  let deleteTargetMap: Mindmap | null = $state(null);
   let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
 
+  const fileHandles = new Map<string, FileHandleLike>();
+
+  type UndoAction =
+    | { kind: 'import'; mapId: string; root: TreeNode }
+    | {
+        kind: 'delete-map';
+        map: Mindmap;
+        index: number;
+        prevActiveMapId: string | null;
+        deletedFileHandle?: FileHandleLike;
+        deletedFileContent?: string;
+      };
+
   let toastState: {
     message: string;
-    undoSnapshot: { mapId: string; root: TreeNode } | null;
+    undoAction: UndoAction | null;
   } | null = $state(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -52,15 +76,15 @@
     });
   }
 
-  function showToast(message: string, undoSnapshot: { mapId: string; root: TreeNode } | null = null) {
+  function showToast(message: string, undoAction: UndoAction | null = null) {
     if (toastTimer) {
       clearTimeout(toastTimer);
     }
-    toastState = { message, undoSnapshot };
+    toastState = { message, undoAction };
     toastTimer = setTimeout(() => {
       toastState = null;
       toastTimer = null;
-    }, undoSnapshot ? 6000 : 3000);
+    }, undoAction ? 8000 : 3000);
   }
 
   function updateActiveRoot(updater: (root: TreeNode) => TreeNode) {
@@ -114,41 +138,19 @@
     const content = exportSubtreeAsMarkdown(activeMap.root);
     const suggestedName = sanitizeFilename(activeMap.title);
 
-    const picker = (
-      window as unknown as {
-        showSaveFilePicker?: (opts?: {
-          suggestedName?: string;
-          types?: Array<{ description?: string; accept: Record<string, string[]> }>;
-        }) => Promise<{
-          createWritable: () => Promise<{
-            write: (data: string) => Promise<void>;
-            close: () => Promise<void>;
-          }>;
-        }>;
-      }
-    ).showSaveFilePicker;
-
-    if (typeof picker === 'function') {
+    if (supportsSavePicker()) {
       try {
-        const handle = await picker({
-          suggestedName,
-          types: [
-            {
-              description: 'Markdown-Datei',
-              accept: { 'text/markdown': ['.md', '.markdown', '.txt'] },
-            },
-          ],
-        });
-        const writable = await handle.createWritable();
-        await writable.write(content);
-        await writable.close();
-        showToast('Datei lokal gespeichert');
-        return;
+        const handle = await pickSaveFileHandle(suggestedName);
+        if (handle) {
+          await writeToFileHandle(handle, content);
+          fileHandles.set(activeMap.id, handle);
+          showToast('Datei lokal gespeichert');
+          return;
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
-        // Fallback to custom filename dialog
       }
     }
 
@@ -163,8 +165,26 @@
     showToast(`Gespeichert als ${filename}`);
   }
 
-  function handleOpenLocalFileClick() {
+  async function handleOpenLocalFileClick() {
     showFileMenu = false;
+    if (supportsOpenPicker()) {
+      try {
+        const handle = await pickOpenFileHandle();
+        if (handle && handle.getFile) {
+          const file = await handle.getFile();
+          const text = await file.text();
+          const fallbackTitle =
+            file.name.replace(/\.(md|markdown|txt)$/i, '').trim() || 'Neue Mindmap';
+          const parsed = parseMarkdown(text, fallbackTitle);
+          handleCreateMap(parsed, handle);
+          return;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+      }
+    }
     fileInputRef?.click();
   }
 
@@ -190,7 +210,7 @@
     void canvasRef?.fitToView();
   }
 
-  function handleCreateMap(result: ParseResult) {
+  function handleCreateMap(result: ParseResult, linkedHandle?: FileHandleLike): Mindmap {
     const now = Date.now();
     const newMap: Mindmap = {
       id: createMapId(),
@@ -199,12 +219,16 @@
       createdAt: now,
       updatedAt: now,
     };
+    if (linkedHandle) {
+      fileHandles.set(newMap.id, linkedHandle);
+    }
     maps = [newMap, ...maps];
     activeMapId = newMap.id;
     persist();
     showNewMapModal = false;
     showToast(`Mindmap „${newMap.title}“ angelegt`);
     requestAnimationFrame(() => void canvasRef?.fitToView());
+    return newMap;
   }
 
   function handleSelectMap(id: string) {
@@ -227,20 +251,54 @@
     persist();
   }
 
-  function handleDeleteMap(id: string) {
-    const remaining = maps.filter((m) => m.id !== id);
+  async function handleConfirmDeleteMap(deleteFromFilesystem: boolean) {
+    const target = deleteTargetMap;
+    if (!target) return;
+    deleteTargetMap = null;
+
+    const index = maps.findIndex((m) => m.id === target.id);
+    const prevActiveMapId = activeMapId;
+    const handle = fileHandles.get(target.id);
+    let deletedFileContent: string | undefined;
+    let fileDeleted = false;
+
+    if (deleteFromFilesystem && handle && typeof handle.remove === 'function') {
+      try {
+        deletedFileContent = exportSubtreeAsMarkdown(target.root);
+        await handle.remove();
+        fileDeleted = true;
+      } catch {
+        showToast('Datei konnte nicht vom Dateisystem gelöscht werden');
+      }
+    }
+
+    const remaining = maps.filter((m) => m.id !== target.id);
     if (remaining.length === 0) {
       const sample = createSampleMindmap();
       maps = [sample];
       activeMapId = sample.id;
     } else {
       maps = remaining;
-      if (activeMapId === id) {
+      if (activeMapId === target.id) {
         activeMapId = remaining[0].id;
       }
     }
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
+
+    showToast(
+      fileDeleted
+        ? `„${target.title}“ & Datei gelöscht`
+        : `„${target.title}“ aus App gelöscht`,
+      {
+        kind: 'delete-map',
+        map: target,
+        index: Math.max(0, index),
+        prevActiveMapId,
+        deletedFileHandle: fileDeleted ? handle : undefined,
+        deletedFileContent: fileDeleted ? deletedFileContent : undefined,
+      },
+    );
   }
 
   async function handleCopyNodeMarkdown(node: TreeNode) {
@@ -263,18 +321,48 @@
     updateActiveRoot((root) => appendChildrenToNode(root, targetId, newNodes));
     importTargetNode = null;
     showToast(`${newNodes.length} Unterknoten angehängt`, {
+      kind: 'import',
       mapId,
       root: snapshotRoot,
     });
   }
 
-  function handleUndoImport() {
-    if (!toastState?.undoSnapshot) return;
-    const { mapId, root } = toastState.undoSnapshot;
-    maps = maps.map((m) => (m.id === mapId ? { ...m, root, updatedAt: Date.now() } : m));
-    persist();
+  async function handleUndo() {
+    const action = toastState?.undoAction;
+    if (!action) return;
     toastState = null;
-    showToast('Import rückgängig gemacht');
+
+    if (action.kind === 'import') {
+      maps = maps.map((m) =>
+        m.id === action.mapId ? { ...m, root: action.root, updatedAt: Date.now() } : m,
+      );
+      persist();
+      showToast('Import rückgängig gemacht');
+      return;
+    }
+
+    // Restore deleted map
+    const restored = [...maps];
+    const insertAt = Math.min(action.index, restored.length);
+    restored.splice(insertAt, 0, action.map);
+    maps = restored;
+    activeMapId = action.prevActiveMapId ?? action.map.id;
+    persist();
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+
+    if (action.deletedFileHandle && action.deletedFileContent !== undefined) {
+      try {
+        await writeToFileHandle(action.deletedFileHandle, action.deletedFileContent);
+        fileHandles.set(action.map.id, action.deletedFileHandle);
+        showToast('Mindmap & Datei wiederhergestellt');
+        return;
+      } catch {
+        showToast('Mindmap wiederhergestellt (Datei bitte erneut speichern)');
+        return;
+      }
+    }
+
+    showToast('Mindmap wiederhergestellt');
   }
 
   onMount(() => {
@@ -486,16 +574,26 @@
       onClose={() => (showMapManager = false)}
       onSelect={handleSelectMap}
       onRename={handleRenameMap}
-      onDelete={handleDeleteMap}
+      onRequestDelete={(map) => (deleteTargetMap = map)}
       onOpenNew={() => (showNewMapModal = true)}
+    />
+  {/if}
+
+  {#if deleteTargetMap}
+    <DeleteMapModal
+      map={deleteTargetMap}
+      linkedFilename={fileHandles.get(deleteTargetMap.id)?.name ?? null}
+      canDeleteFile={canRemoveFileHandle(fileHandles.get(deleteTargetMap.id))}
+      onClose={() => (deleteTargetMap = null)}
+      onConfirm={handleConfirmDeleteMap}
     />
   {/if}
 
   {#if toastState}
     <div class="toast" role="status" aria-live="polite">
       <span>{toastState.message}</span>
-      {#if toastState.undoSnapshot}
-        <button type="button" class="toast-undo-btn" onclick={handleUndoImport}>
+      {#if toastState.undoAction}
+        <button type="button" class="toast-undo-btn" onclick={handleUndo}>
           Rückgängig
         </button>
       {/if}

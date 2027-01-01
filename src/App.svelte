@@ -1286,6 +1286,7 @@
           bind:this={canvasRef}
           root={displayRoot}
           {selectedNodeIds}
+          activeSearchMatchId={searchOpen && searchMatches.length > 0 ? searchMatches[searchMatchIndex] : null}
           {isMultiSelectMode}
           pickMoveActive={pickMoveSourceIds.length > 0}
           onShortTapNode={handleShortTapNode}

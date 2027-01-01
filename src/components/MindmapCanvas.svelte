@@ -13,6 +13,7 @@
   interface Props {
     root: TreeNode;
     selectedNodeIds: string[];
+    activeSearchMatchId?: string | null;
     isMultiSelectMode: boolean;
     pickMoveActive: boolean;
     onShortTapNode: (nodeId: string) => void;
@@ -27,6 +28,7 @@
   let {
     root,
     selectedNodeIds,
+    activeSearchMatchId = null,
     isMultiSelectMode,
     pickMoveActive,
     onShortTapNode,
@@ -771,14 +773,23 @@
     if (align === 'search' && item.parentId) {
       const parentItem = layout.nodes.find((n) => n.node.id === item.parentId);
       if (parentItem) {
-        const nodeCy = item.y + item.height / 2;
-        const parentCy = parentItem.y + parentItem.height / 2;
-        if (nodeCy < parentCy - 2) {
-          // Rendered above parent -> align near top edge so parent below stays visible
-          targetY = pad - item.y * scale;
-        } else if (nodeCy > parentCy + 2) {
-          // Rendered below parent -> align near bottom edge so parent above stays visible
-          targetY = rect.height - pad - (item.y + item.height) * scale;
+        const parentTop = parentItem.y * scale + targetY;
+        const parentBottom = (parentItem.y + parentItem.height) * scale + targetY;
+
+        if (parentTop < pad) {
+          // Parent is above viewport -> shift down just enough to show parent at top edge
+          const shiftForParent = pad - parentItem.y * scale;
+          const nodeBottomAtShift = (item.y + item.height) * scale + shiftForParent;
+          targetY =
+            nodeBottomAtShift <= rect.height - pad
+              ? shiftForParent
+              : rect.height - pad - (item.y + item.height) * scale;
+        } else if (parentBottom > rect.height - pad) {
+          // Parent is below viewport -> shift up just enough to show parent at bottom edge
+          const shiftForParent = rect.height - pad - (parentItem.y + parentItem.height) * scale;
+          const nodeTopAtShift = item.y * scale + shiftForParent;
+          targetY =
+            nodeTopAtShift >= pad ? shiftForParent : pad - item.y * scale;
         }
       }
     }
@@ -868,6 +879,7 @@
           `depth-${Math.min(item.depth, 4)}`,
           item.depth === 0 && 'is-root',
           selectedSet.has(item.node.id) && 'is-selected',
+          activeSearchMatchId === item.node.id && 'is-search-match',
           draggedSet.has(item.node.id) && 'is-dragging',
           dragState?.hasDragged && dragState.dropTargetId === item.node.id && 'is-drop-target',
           item.node.children.length > 0 && 'has-children',
@@ -1072,6 +1084,19 @@
     box-shadow:
       0 0 0 3px rgba(15, 118, 110, 0.36),
       0 4px 14px rgba(15, 23, 42, 0.12);
+  }
+
+  .mindmap-node.is-search-match {
+    background: #fef3c7;
+    border-color: #d97706;
+    box-shadow:
+      0 0 0 4px rgba(245, 158, 11, 0.55),
+      0 6px 20px rgba(217, 119, 6, 0.35);
+  }
+
+  .mindmap-node.is-root.is-search-match {
+    background: #b45309;
+    border-color: #f59e0b;
   }
 
   .mindmap-node.is-dragging {

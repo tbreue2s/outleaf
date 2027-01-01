@@ -255,3 +255,45 @@ export function collectNodesInOrder(root: TreeNode, nodeIds: ReadonlySet<string>
   visit(root);
   return result;
 }
+
+export function isNodeOrDescendant(node: TreeNode, targetId: string): boolean {
+  if (node.id === targetId) return true;
+  return node.children.some((c) => isNodeOrDescendant(c, targetId));
+}
+
+export function canMoveNodesToTarget(
+  root: TreeNode,
+  nodeIds: ReadonlySet<string>,
+  targetId: string,
+): boolean {
+  if (nodeIds.size === 0 || nodeIds.has(root.id) || nodeIds.has(targetId)) {
+    return false;
+  }
+  const targetExists = findNodeById(root, targetId) !== null;
+  if (!targetExists) return false;
+
+  const movingNodes = collectNodesInOrder(root, nodeIds);
+  for (const n of movingNodes) {
+    if (isNodeOrDescendant(n, targetId)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Moves all nodes in `nodeIds` (in tree order) under `targetId` (appending to its children
+ * and opening `targetId`). Rejects cycles (moving a node into itself or its own descendant).
+ */
+export function moveNodesToTarget(
+  root: TreeNode,
+  nodeIds: ReadonlySet<string>,
+  targetId: string,
+): TreeNode {
+  if (!canMoveNodesToTarget(root, nodeIds, targetId)) {
+    return root;
+  }
+  const nodesToMove = collectNodesInOrder(root, nodeIds);
+  const withoutMoved = deleteNodesByIds(root, nodeIds);
+  return appendChildrenToNode(withoutMoved, targetId, nodesToMove);
+}

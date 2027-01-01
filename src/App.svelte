@@ -37,6 +37,7 @@
     deleteNodesByIds,
     findNodeById,
     getNodeDepth,
+    moveNodesToTarget,
     toggleNodeCollapsed,
     toggleSubtreeRecursive,
   } from './lib/tree';
@@ -171,11 +172,22 @@
   function handleShortTapNode(nodeId: string) {
     if (!activeMap) return;
     if (isMultiSelectMode) {
-      toggleMultiSelectNode(nodeId);
-      return;
+      const newDepth = getNodeDepth(activeMap.root, nodeId);
+      const currentDepth =
+        selectedNodeIds.length > 0 ? getNodeDepth(activeMap.root, selectedNodeIds[0]) : newDepth;
+
+      if (currentDepth === newDepth) {
+        toggleMultiSelectNode(nodeId);
+        return;
+      }
+
+      // Short click on a different level exits multi-select mode and acts as normal short click
+      isMultiSelectMode = false;
+      selectedNodeIds = [nodeId];
+    } else {
+      selectedNodeIds = [nodeId];
     }
 
-    selectedNodeIds = [nodeId];
     const existing = findNodeById(activeMap.root, nodeId);
     if (!existing || existing.children.length === 0) return;
     const isCollapsing = !existing.collapsed;
@@ -186,18 +198,54 @@
     }
   }
 
-  function handleLongPressNode(nodeId: string) {
+  function handleEnterMultiSelect(nodeId: string) {
     if (!activeMap) return;
-    if (isMultiSelectMode) {
-      isMultiSelectMode = false;
-      selectedNodeIds = [nodeId];
-      showToast('Normalmodus aktiv');
-      return;
-    }
-
     isMultiSelectMode = true;
-    selectedNodeIds = [nodeId];
-    showToast('Mehrfachauswahl aktiv');
+    const newDepth = getNodeDepth(activeMap.root, nodeId);
+    const currentDepth =
+      selectedNodeIds.length > 0 ? getNodeDepth(activeMap.root, selectedNodeIds[0]) : -1;
+    if (currentDepth === newDepth && !selectedNodeIds.includes(nodeId)) {
+      selectedNodeIds = [...selectedNodeIds, nodeId];
+    } else {
+      selectedNodeIds = [nodeId];
+    }
+    showToast('Mehrfachauswahl aktiv · Tippen zum Wählen');
+  }
+
+  function handleTempExpandNode(nodeId: string, collapsed: boolean) {
+    if (!activeMap) return;
+    function setOne(node: TreeNode): TreeNode {
+      if (node.id === nodeId) {
+        return { ...node, collapsed };
+      }
+      let changed = false;
+      const children = node.children.map((c) => {
+        const u = setOne(c);
+        if (u !== c) changed = true;
+        return u;
+      });
+      return changed ? { ...node, children } : node;
+    }
+    updateActiveRoot(setOne);
+  }
+
+  function handleDropNodes(nodeIds: string[], targetId: string) {
+    if (!activeMap || nodeIds.length === 0) return;
+    const targetNode = findNodeById(activeMap.root, targetId);
+    if (!targetNode) return;
+    const label =
+      nodeIds.length === 1
+        ? `Knoten unter „${targetNode.text}“ verschieben`
+        : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschieben`;
+    pushTreeUndo(label);
+    updateActiveRoot((root) => moveNodesToTarget(root, new Set(nodeIds), targetId));
+    isMultiSelectMode = false;
+    selectedNodeIds = [...nodeIds];
+    showToast(
+      nodeIds.length === 1
+        ? `Unter „${targetNode.text}“ verschoben`
+        : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschoben`,
+    );
   }
 
   function handleClearSelection() {
@@ -769,7 +817,9 @@
           {isMultiSelectMode}
           onShortTapNode={handleShortTapNode}
           onTripleTapNode={handleTripleTapNode}
-          onLongPressNode={handleLongPressNode}
+          onEnterMultiSelect={handleEnterMultiSelect}
+          onTempExpandNode={handleTempExpandNode}
+          onDropNodes={handleDropNodes}
           onClearSelection={handleClearSelection}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
         />

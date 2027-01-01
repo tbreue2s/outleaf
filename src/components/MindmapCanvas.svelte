@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { computeTreeLayout, type NodeSize } from '../lib/layout';
+  import { canMoveNodesToTarget, findNodeById } from '../lib/tree';
   import type { TreeNode } from '../lib/types';
 
   interface Props {
@@ -9,7 +10,9 @@
     isMultiSelectMode: boolean;
     onShortTapNode: (nodeId: string) => void;
     onTripleTapNode: (nodeId: string) => void;
-    onLongPressNode: (nodeId: string) => void;
+    onEnterMultiSelect: (nodeId: string) => void;
+    onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
+    onDropNodes: (nodeIds: string[], targetId: string) => void;
     onClearSelection: () => void;
     onOpenNodeMenu: (node: TreeNode) => void;
   }
@@ -20,16 +23,21 @@
     isMultiSelectMode,
     onShortTapNode,
     onTripleTapNode,
-    onLongPressNode,
+    onEnterMultiSelect,
+    onTempExpandNode,
+    onDropNodes,
     onClearSelection,
     onOpenNodeMenu,
   }: Props = $props();
 
   const MIN_SCALE = 0.25;
   const MAX_SCALE = 2.5;
-  const LONG_PRESS_MS = 500;
+  const LONG_PRESS_MS = 450;
   const MOVE_THRESHOLD_PX = 8;
   const TRIPLE_TAP_WINDOW_MS = 380;
+  const HOVER_EXPAND_MS = 550;
+  const EDGE_SCROLL_MARGIN = 48;
+  const EDGE_SCROLL_MAX_SPEED = 9;
 
   let containerEl: HTMLDivElement | undefined = $state();
   let panX = $state(32);
@@ -44,12 +52,38 @@
     return computeTreeLayout(root, sizeMap);
   });
 
+  const selectedSet = $derived(new Set(selectedNodeIds));
+
+  interface DragState {
+    pointerId: number;
+    nodeIds: string[];
+    label: string;
+    hasDragged: boolean;
+    clientX: number;
+    clientY: number;
+    dropTargetId: string | null;
+  }
+
+  // Drag-and-drop state
+  let dragState = $state<DragState | null>(null);
+
+  const draggedSet = $derived(new Set(dragState?.hasDragged ? dragState.nodeIds : []));
+
+  // Temporary auto-expand tracking during drag
+  let hoverExpandTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoveredCollapsedId: string | null = null;
+  const tempExpandedIds = new Set<string>();
+
+  // Edge auto-scroll tracking during drag
+  let edgeScrollFrame: number | null = null;
+  let edgeScrollVx = 0;
+  let edgeScrollVy = 0;
+
   // Pointer tracking for 1-finger pan, 2-finger pinch-to-zoom, and long-press
   const activePointers = new Map<number, { x: number; y: number }>();
   let lastPinchDist = 0;
   let lastPinchMid: { x: number; y: number } | null = null;
 
-  const selectedSet = $derived(new Set(selectedNodeIds));
   let tapTracker: { nodeId: string; count: number; lastTime: number } | null = null;
 
   let pressState: {
@@ -62,6 +96,8 @@
     timer: ReturnType<typeof setTimeout> | null;
   } | null = null;
 
+  let panAnimFrame: number | null = null;
+
   function clearLongPressTimer() {
     if (pressState?.timer) {
       clearTimeout(pressState.timer);
@@ -69,24 +105,144 @@
     }
   }
 
-  function clampScale(s: number): number {
-    return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+  function clearHoverExpandTimer() {
+    if (hoverExpandTimer) {
+      clearTimeout(hoverExpandTimer);
+      hoverExpandTimer = null;
+    }
+    hoveredCollapsedId = null;
   }
 
-  function getPointerPairMetrics() {
-    const pts = Array.from(activePointers.values());
-    const dx = pts[1].x - pts[0].x;
-    const dy = pts[1].y - pts[0].y;
-    return {
-      dist: Math.hypot(dx, dy),
-      mid: {
-        x: (pts[0].x + pts[1].x) / 2,
-        y: (pts[0].y + pts[1].y) / 2,
-      },
-    };
+  function stopEdgeScroll() {
+    if (edgeScrollFrame !== null) {
+      cancelAnimationFrame(edgeScrollFrame);
+      edgeScrollFrame = null;
+    }
+    edgeScrollVx = 0;
+    edgeScrollVy = 0;
   }
 
-  let panAnimFrame: number | null = null;
+  function startEdgeScrollLoop() {
+    if (edgeScrollFrame !== null) return;
+    function step() {
+      if (!dragState?.hasDragged || (edgeScrollVx === 0 && edgeScrollVy === 0)) {
+        edgeScrollFrame = null;
+        return;
+      }
+      panX += edgeScrollVx;
+      panY += edgeScrollVy;
+      updateDropTargetFromCoords(dragState.clientX, dragState.clientY);
+      edgeScrollFrame = requestAnimationFrame(step);
+    }
+    edgeScrollFrame = requestAnimationFrame(step);
+  }
+
+  function updateEdgeScrollVelocity(clientX: number, clientY: number) {
+    if (!containerEl || !dragState?.hasDragged) {
+      stopEdgeScroll();
+      return;
+    }
+    const rect = containerEl.getBoundingClientRect();
+    let vx = 0;
+    let vy = 0;
+
+    const distLeft = clientX - rect.left;
+    const distRight = rect.right - clientX;
+    const distTop = clientY - rect.top;
+    const distBottom = rect.bottom - clientY;
+
+    if (distLeft < EDGE_SCROLL_MARGIN) {
+      vx = ((EDGE_SCROLL_MARGIN - Math.max(0, distLeft)) / EDGE_SCROLL_MARGIN) * EDGE_SCROLL_MAX_SPEED;
+    } else if (distRight < EDGE_SCROLL_MARGIN) {
+      vx = -((EDGE_SCROLL_MARGIN - Math.max(0, distRight)) / EDGE_SCROLL_MARGIN) * EDGE_SCROLL_MAX_SPEED;
+    }
+
+    if (distTop < EDGE_SCROLL_MARGIN) {
+      vy = ((EDGE_SCROLL_MARGIN - Math.max(0, distTop)) / EDGE_SCROLL_MARGIN) * EDGE_SCROLL_MAX_SPEED;
+    } else if (distBottom < EDGE_SCROLL_MARGIN) {
+      vy = -((EDGE_SCROLL_MARGIN - Math.max(0, distBottom)) / EDGE_SCROLL_MARGIN) * EDGE_SCROLL_MAX_SPEED;
+    }
+
+    edgeScrollVx = vx;
+    edgeScrollVy = vy;
+    if (vx !== 0 || vy !== 0) {
+      startEdgeScrollLoop();
+    } else if (edgeScrollFrame !== null) {
+      cancelAnimationFrame(edgeScrollFrame);
+      edgeScrollFrame = null;
+    }
+  }
+
+  function restoreTempExpanded(keepTargetAndAncestorsId: string | null) {
+    if (tempExpandedIds.size === 0) return;
+
+    const keepIds = new Set<string>();
+    if (keepTargetAndAncestorsId) {
+      keepIds.add(keepTargetAndAncestorsId);
+      // Keep any ancestor of dropTarget open too
+      function collectAncestors(node: TreeNode, targetId: string, path: string[]): boolean {
+        if (node.id === targetId) {
+          for (const id of path) keepIds.add(id);
+          return true;
+        }
+        for (const c of node.children) {
+          if (collectAncestors(c, targetId, [...path, node.id])) {
+            return true;
+          }
+        }
+        return false;
+      }
+      collectAncestors(root, keepTargetAndAncestorsId, []);
+    }
+
+    for (const id of tempExpandedIds) {
+      if (!keepIds.has(id)) {
+        onTempExpandNode(id, true);
+      }
+    }
+    tempExpandedIds.clear();
+  }
+
+  function updateDropTargetFromCoords(clientX: number, clientY: number) {
+    if (!dragState) return;
+    const els = document.elementsFromPoint(clientX, clientY);
+    let foundId: string | null = null;
+
+    for (const el of els) {
+      const nodeEl = (el as HTMLElement).closest?.('[data-node-id]') as HTMLElement | null;
+      const candidateId = nodeEl?.dataset.nodeId;
+      if (candidateId) {
+        if (canMoveNodesToTarget(root, new Set(dragState.nodeIds), candidateId)) {
+          foundId = candidateId;
+        }
+        break;
+      }
+    }
+
+    dragState.dropTargetId = foundId;
+
+    if (foundId) {
+      const hoveredNode = findNodeById(root, foundId);
+      if (hoveredNode && hoveredNode.collapsed && hoveredNode.children.length > 0) {
+        if (hoveredCollapsedId !== foundId) {
+          clearHoverExpandTimer();
+          hoveredCollapsedId = foundId;
+          const targetId = foundId;
+          hoverExpandTimer = setTimeout(() => {
+            if (dragState?.hasDragged && dragState.dropTargetId === targetId) {
+              tempExpandedIds.add(targetId);
+              onTempExpandNode(targetId, false);
+            }
+            hoverExpandTimer = null;
+          }, HOVER_EXPAND_MS);
+        }
+      } else {
+        clearHoverExpandTimer();
+      }
+    } else {
+      clearHoverExpandTimer();
+    }
+  }
 
   function cancelPanAnimation() {
     if (panAnimFrame !== null) {
@@ -116,14 +272,36 @@
     panAnimFrame = requestAnimationFrame(step);
   }
 
+  function clampScale(s: number): number {
+    return Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+  }
+
+  function getPointerPairMetrics() {
+    const pts = Array.from(activePointers.values());
+    const dx = pts[1].x - pts[0].x;
+    const dy = pts[1].y - pts[0].y;
+    return {
+      dist: Math.hypot(dx, dy),
+      mid: {
+        x: (pts[0].x + pts[1].x) / 2,
+        y: (pts[0].y + pts[1].y) / 2,
+      },
+    };
+  }
+
   function handleCanvasPointerDown(e: PointerEvent) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     cancelPanAnimation();
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activePointers.size === 2) {
-      // Cancel any pending tap / long-press when 2nd finger lands
       clearLongPressTimer();
+      clearHoverExpandTimer();
+      stopEdgeScroll();
+      if (dragState) {
+        restoreTempExpanded(null);
+        dragState = null;
+      }
       if (pressState) {
         pressState.moved = true;
       }
@@ -153,7 +331,30 @@
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
-            onLongPressNode(nodeId);
+
+            // Prepare drag for selected nodes (or just this node), excluding root
+            const rawIds = selectedSet.has(nodeId) ? selectedNodeIds : [nodeId];
+            const draggableIds = rawIds.filter((id) => id !== root.id);
+
+            if (draggableIds.length > 0) {
+              const firstNode = findNodeById(root, draggableIds[0]);
+              const label =
+                draggableIds.length === 1
+                  ? (firstNode?.text ?? 'Knoten')
+                  : `${draggableIds.length} Knoten verschieben`;
+              dragState = {
+                pointerId: e.pointerId,
+                nodeIds: draggableIds,
+                label,
+                hasDragged: false,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                dropTargetId: null,
+              };
+            } else {
+              // Root node long-pressed: cannot drag root, enter multi-select directly
+              onEnterMultiSelect(nodeId);
+            }
           }
         }, LONG_PRESS_MS);
       }
@@ -201,6 +402,25 @@
     }
 
     if (activePointers.size === 1) {
+      if (dragState && dragState.pointerId === e.pointerId) {
+        dragState.clientX = e.clientX;
+        dragState.clientY = e.clientY;
+        if (!dragState.hasDragged && pressState) {
+          const distFromStart = Math.hypot(
+            e.clientX - pressState.startX,
+            e.clientY - pressState.startY,
+          );
+          if (distFromStart > 6) {
+            dragState.hasDragged = true;
+          }
+        }
+        if (dragState.hasDragged) {
+          updateDropTargetFromCoords(e.clientX, e.clientY);
+          updateEdgeScrollVelocity(e.clientX, e.clientY);
+        }
+        return;
+      }
+
       if (pressState && pressState.pointerId === e.pointerId) {
         const distFromStart = Math.hypot(
           e.clientX - pressState.startX,
@@ -225,6 +445,29 @@
     if (activePointers.size < 2) {
       lastPinchDist = 0;
       lastPinchMid = null;
+    }
+
+    if (dragState && dragState.pointerId === e.pointerId) {
+      clearHoverExpandTimer();
+      stopEdgeScroll();
+      const finishedDrag = dragState;
+      dragState = null;
+
+      if (finishedDrag.hasDragged) {
+        if (finishedDrag.dropTargetId) {
+          restoreTempExpanded(finishedDrag.dropTargetId);
+          onDropNodes(finishedDrag.nodeIds, finishedDrag.dropTargetId);
+        } else {
+          restoreTempExpanded(null);
+        }
+      } else if (pressState?.nodeId) {
+        // Long-press released without dragging -> enter multi-select mode!
+        onEnterMultiSelect(pressState.nodeId);
+      }
+
+      clearLongPressTimer();
+      pressState = null;
+      return;
     }
 
     if (pressState && pressState.pointerId === e.pointerId) {
@@ -344,6 +587,13 @@
   onMount(() => {
     void fitToView();
   });
+
+  onDestroy(() => {
+    clearLongPressTimer();
+    clearHoverExpandTimer();
+    stopEdgeScroll();
+    cancelPanAnimation();
+  });
 </script>
 
 <div
@@ -384,6 +634,8 @@
           `depth-${Math.min(item.depth, 4)}`,
           item.depth === 0 && 'is-root',
           selectedSet.has(item.node.id) && 'is-selected',
+          draggedSet.has(item.node.id) && 'is-dragging',
+          dragState?.hasDragged && dragState.dropTargetId === item.node.id && 'is-drop-target',
           item.node.children.length > 0 && 'has-children',
         ]}
         style="transform: translate3d({item.x}px, {item.y}px, 0); --accent: {item.color};"
@@ -416,11 +668,20 @@
     {/each}
   </div>
 
+  {#if dragState?.hasDragged}
+    <div
+      class="drag-ghost"
+      style="transform: translate3d({dragState.clientX}px, {dragState.clientY - 54}px, 0) translateX(-50%);"
+    >
+      {dragState.label}
+    </div>
+  {/if}
+
   <div class={['gesture-hint', isMultiSelectMode && 'is-multi']}>
     {#if isMultiSelectMode}
-      Mehrfachauswahl aktiv · Tippen: Auswählen · Gedrückt halten: Normalmodus
+      Mehrfachauswahl · Tippen: Wählen · Tippen andere Ebene: Ende · Halten+Ziehen: Verschieben
     {:else}
-      Tippen: Auf/Zu &amp; Wählen · 3× Tippen: Ast komplett · Gedrückt halten: Mehrfachauswahl
+      Tippen: Auf/Zu · 3× Tippen: Ast komplett · Halten: Mehrfachauswahl · Halten+Ziehen: Verschieben
     {/if}
   </div>
 </div>
@@ -485,7 +746,7 @@
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
-    transition: box-shadow 0.15s ease;
+    transition: box-shadow 0.15s ease, opacity 0.15s ease;
   }
 
   .mindmap-node.is-root {
@@ -545,8 +806,18 @@
 
   .mindmap-node.is-selected {
     box-shadow:
-      0 0 0 3px rgba(15, 118, 110, 0.32),
+      0 0 0 3px rgba(15, 118, 110, 0.36),
       0 4px 14px rgba(15, 23, 42, 0.12);
+  }
+
+  .mindmap-node.is-dragging {
+    opacity: 0.45;
+  }
+
+  .mindmap-node.is-drop-target {
+    box-shadow:
+      0 0 0 4px rgba(2, 132, 199, 0.55),
+      0 8px 20px rgba(2, 132, 199, 0.25);
   }
 
   .node-content {
@@ -593,7 +864,7 @@
     justify-content: center;
     width: 48px;
     height: 48px;
-    margin: -6px -4px -6px 0;
+    margin: -8px -4px -8px 0;
     border: none;
     background: transparent;
     color: #64748b;
@@ -617,6 +888,25 @@
     background: rgba(255, 255, 255, 0.16);
   }
 
+  .drag-ghost {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 45;
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: #0f766e;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 600;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.28);
+    pointer-events: none;
+  }
+
   .gesture-hint {
     position: absolute;
     left: 50%;
@@ -627,7 +917,10 @@
     background: rgba(255, 255, 255, 0.88);
     border: 1px solid #e2e8f0;
     color: #475569;
-    font-size: 12px;
+    font-size: 11px;
+    max-width: calc(100vw - 16px);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
     pointer-events: none;
     backdrop-filter: blur(6px);

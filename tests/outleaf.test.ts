@@ -14,6 +14,7 @@ import {
   deleteNodesByIds,
   expandSubtreeRecursive,
   getNodeDepth,
+  moveNodesToTarget,
   toggleNodeCollapsed,
   toggleSubtreeRecursive,
 } from '../src/lib/tree';
@@ -326,5 +327,31 @@ describe('Collapse / Expand State & Preservation', () => {
       new Set([parsed.root.children[0].id, parsed.root.children[1].id]),
     );
     expect(afterMultiDelete.children).toHaveLength(0);
+  });
+
+  it('moves multiple nodes to a target node and prevents cyclic moves into own descendants', () => {
+    const parsed = parseMarkdown(`Root
+- A
+  - A1
+- B
+- Target
+  - Existing`);
+    const a = parsed.root.children[0];
+    const a1 = a.children[0];
+    const b = parsed.root.children[1];
+    const target = parsed.root.children[2];
+
+    // Cyclic move: moving A into A1 should be a no-op
+    const cyclic = moveNodesToTarget(parsed.root, new Set([a.id]), a1.id);
+    expect(cyclic).toBe(parsed.root);
+
+    // Valid multi-node move: A and B under Target
+    const moved = moveNodesToTarget(parsed.root, new Set([a.id, b.id]), target.id);
+    expect(moved.children).toHaveLength(1);
+    const updatedTarget = moved.children[0];
+    expect(updatedTarget.id).toBe(target.id);
+    expect(updatedTarget.collapsed).toBe(false);
+    expect(updatedTarget.children.map((c) => c.text)).toEqual(['Existing', 'A', 'B']);
+    expect(updatedTarget.children[1].children[0].text).toBe('A1');
   });
 });

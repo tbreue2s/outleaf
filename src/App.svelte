@@ -241,7 +241,7 @@
     pushTreeUndo(label);
     updateActiveRoot((root) => moveNodesToTarget(root, new Set(nodeIds), targetId));
     isMultiSelectMode = false;
-    selectedNodeIds = [...nodeIds];
+    selectedNodeIds = [];
     showToast(
       nodeIds.length === 1
         ? `Unter „${targetNode.text}“ verschoben`

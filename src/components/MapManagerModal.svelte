@@ -9,8 +9,8 @@
     onSelect: (id: string) => void;
     onRename: (id: string, newTitle: string) => void;
     onRequestDelete: (map: Mindmap) => void;
+    onSaveMapLocal: (map: Mindmap) => void;
     onOpenNew: () => void;
-    onSaveLocal: () => void;
     onOpenLocal: () => void;
   }
 
@@ -21,8 +21,8 @@
     onSelect,
     onRename,
     onRequestDelete,
+    onSaveMapLocal,
     onOpenNew,
-    onSaveLocal,
     onOpenLocal,
   }: Props = $props();
 
@@ -61,10 +61,10 @@
     </div>
 
     <div class="modal-body">
-      <div class="manager-top-actions">
+      <div class="file-action-row">
         <button
           type="button"
-          class="btn-primary"
+          class="btn-primary file-btn"
           onclick={() => {
             onClose();
             onOpenNew();
@@ -72,28 +72,16 @@
         >
           + Neue Mindmap
         </button>
-        <div class="file-action-row">
-          <button
-            type="button"
-            class="btn-secondary file-btn"
-            onclick={() => {
-              onClose();
-              onSaveLocal();
-            }}
-          >
-            💾 Lokal speichern (.md)
-          </button>
-          <button
-            type="button"
-            class="btn-secondary file-btn"
-            onclick={() => {
-              onClose();
-              onOpenLocal();
-            }}
-          >
-            📂 Datei öffnen
-          </button>
-        </div>
+        <button
+          type="button"
+          class="btn-secondary file-btn"
+          onclick={() => {
+            onClose();
+            onOpenLocal();
+          }}
+        >
+          📂 Datei öffnen
+        </button>
       </div>
 
       <div class="map-list">
@@ -133,6 +121,18 @@
                 <button
                   type="button"
                   class="icon-action-btn"
+                  aria-label="Lokal speichern"
+                  title="Lokal speichern (.md)"
+                  onclick={() => {
+                    onClose();
+                    onSaveMapLocal(map);
+                  }}
+                >
+                  💾
+                </button>
+                <button
+                  type="button"
+                  class="icon-action-btn"
                   aria-label="Umbenennen"
                   title="Umbenennen"
                   onclick={() => startRename(map)}
@@ -161,12 +161,6 @@
 </div>
 
 <style>
-  .manager-top-actions {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
   .file-action-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -175,7 +169,7 @@
 
   .file-btn {
     padding: 8px 10px;
-    font-size: 13px;
+    font-size: 14px;
   }
 
   .map-list {
@@ -238,7 +232,7 @@
   }
 
   .icon-action-btn {
-    min-width: 48px;
+    min-width: 44px;
     min-height: 48px;
     border: none;
     border-radius: 10px;

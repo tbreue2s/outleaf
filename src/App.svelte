@@ -51,7 +51,7 @@
   let fileInputRef: HTMLInputElement | undefined = $state();
   let showNewMapModal = $state(false);
   let showMapManager = $state(false);
-  let showSaveModal = $state(false);
+  let saveTargetMap: Mindmap | null = $state(null);
   let deleteTargetMap: Mindmap | null = $state(null);
   let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
@@ -81,6 +81,7 @@
       };
 
   let undoStack: UndoEntry[] = $state([]);
+  let redoStack: UndoEntry[] = $state([]);
   let toastMessage: string | null = $state(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -129,6 +130,7 @@
         selectedNodeIds: [...selectedNodeIds],
       },
     ];
+    redoStack = [];
   }
 
   function updateActiveRoot(updater: (root: TreeNode) => TreeNode) {
@@ -286,44 +288,108 @@
     }
   }
 
-  async function handleUndo() {
-    const entry = undoStack[undoStack.length - 1];
-    if (!entry) return;
-    undoStack = undoStack.slice(0, -1);
-
+  async function applyHistoryEntry(
+    entry: UndoEntry,
+    targetStack: 'redo' | 'undo',
+  ): Promise<void> {
     if (entry.kind === 'tree') {
+      const currentMap = maps.find((m) => m.id === entry.mapId);
+      if (currentMap) {
+        const inverse: UndoEntry = {
+          kind: 'tree',
+          label: entry.label,
+          mapId: currentMap.id,
+          root: cloneTree(currentMap.root),
+          selectedNodeIds: [...selectedNodeIds],
+        };
+        if (targetStack === 'redo') {
+          redoStack = [...redoStack.slice(-29), inverse];
+        } else {
+          undoStack = [...undoStack.slice(-29), inverse];
+        }
+      }
+
       maps = maps.map((m) =>
         m.id === entry.mapId ? { ...m, root: entry.root, updatedAt: Date.now() } : m,
       );
       activeMapId = entry.mapId;
       selectedNodeIds = entry.selectedNodeIds;
       persist();
-      showToast(`Rückgängig: ${entry.label}`);
+      showToast(
+        targetStack === 'redo'
+          ? `Rückgängig: ${entry.label}`
+          : `Wiederholt: ${entry.label}`,
+      );
       return;
     }
 
-    const restored = [...maps];
-    const insertAt = Math.min(entry.index, restored.length);
-    restored.splice(insertAt, 0, entry.map);
-    maps = restored;
-    activeMapId = entry.prevActiveMapId ?? entry.map.id;
-    selectedNodeIds = entry.prevSelectedNodeIds;
-    persist();
-    requestAnimationFrame(() => void canvasRef?.fitToView());
+    if (targetStack === 'redo') {
+      // Undo a map deletion -> restore map, push inverse (delete-map) to redoStack
+      const inverse: UndoEntry = { ...entry };
+      redoStack = [...redoStack.slice(-29), inverse];
 
-    if (entry.deletedFileHandle && entry.deletedFileContent !== undefined) {
-      try {
-        await writeToFileHandle(entry.deletedFileHandle, entry.deletedFileContent);
-        fileHandles.set(entry.map.id, entry.deletedFileHandle);
-        showToast('Mindmap & Datei wiederhergestellt');
-        return;
-      } catch {
-        showToast('Mindmap wiederhergestellt (Datei bitte erneut speichern)');
-        return;
+      const restored = [...maps];
+      const insertAt = Math.min(entry.index, restored.length);
+      restored.splice(insertAt, 0, entry.map);
+      maps = restored;
+      activeMapId = entry.prevActiveMapId ?? entry.map.id;
+      selectedNodeIds = entry.prevSelectedNodeIds;
+      persist();
+      requestAnimationFrame(() => void canvasRef?.fitToView());
+
+      if (entry.deletedFileHandle && entry.deletedFileContent !== undefined) {
+        try {
+          await writeToFileHandle(entry.deletedFileHandle, entry.deletedFileContent);
+          fileHandles.set(entry.map.id, entry.deletedFileHandle);
+          showToast('Mindmap & Datei wiederhergestellt');
+          return;
+        } catch {
+          showToast('Mindmap wiederhergestellt (Datei bitte erneut speichern)');
+          return;
+        }
       }
+      showToast('Mindmap wiederhergestellt');
+      return;
     }
 
-    showToast('Mindmap wiederhergestellt');
+    // Redo a map deletion -> remove map again, push inverse to undoStack
+    undoStack = [...undoStack.slice(-29), { ...entry }];
+    if (entry.deletedFileHandle && typeof entry.deletedFileHandle.remove === 'function') {
+      try {
+        await entry.deletedFileHandle.remove();
+      } catch {
+        // Ignore if file was already gone or permission revoked
+      }
+    }
+    const remaining = maps.filter((m) => m.id !== entry.map.id);
+    if (remaining.length === 0) {
+      const sample = createSampleMindmap();
+      maps = [sample];
+      activeMapId = sample.id;
+    } else {
+      maps = remaining;
+      if (activeMapId === entry.map.id) {
+        activeMapId = remaining[0].id;
+      }
+    }
+    selectedNodeIds = [];
+    persist();
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+    showToast(`Wiederholt: ${entry.label}`);
+  }
+
+  async function handleUndo() {
+    const entry = undoStack[undoStack.length - 1];
+    if (!entry) return;
+    undoStack = undoStack.slice(0, -1);
+    await applyHistoryEntry(entry, 'redo');
+  }
+
+  async function handleRedo() {
+    const entry = redoStack[redoStack.length - 1];
+    if (!entry) return;
+    redoStack = redoStack.slice(0, -1);
+    await applyHistoryEntry(entry, 'undo');
   }
 
   function handleCreateMap(result: ParseResult, linkedHandle?: FileHandleLike): Mindmap {
@@ -404,6 +470,7 @@
         deletedFileContent: fileDeleted ? deletedFileContent : undefined,
       },
     ];
+    redoStack = [];
 
     const remaining = maps.filter((m) => m.id !== target.id);
     if (remaining.length === 0) {
@@ -446,18 +513,17 @@
     URL.revokeObjectURL(url);
   }
 
-  async function handleSaveLocalFile() {
-    if (!activeMap) return;
-    const content = exportSubtreeAsMarkdown(activeMap.root);
-    const suggestedName = sanitizeFilename(activeMap.title);
+  async function handleSaveMapLocal(targetMap: Mindmap) {
+    const content = exportSubtreeAsMarkdown(targetMap.root);
+    const suggestedName = sanitizeFilename(targetMap.title);
 
     if (supportsSavePicker()) {
       try {
         const handle = await pickSaveFileHandle(suggestedName);
         if (handle) {
           await writeToFileHandle(handle, content);
-          fileHandles.set(activeMap.id, handle);
-          showToast('Datei lokal gespeichert');
+          fileHandles.set(targetMap.id, handle);
+          showToast(`„${targetMap.title}“ lokal gespeichert`);
           return;
         }
       } catch (err) {
@@ -467,14 +533,14 @@
       }
     }
 
-    showSaveModal = true;
+    saveTargetMap = targetMap;
   }
 
   function handleSaveFromModal(filename: string) {
-    if (!activeMap) return;
-    const content = exportSubtreeAsMarkdown(activeMap.root);
+    if (!saveTargetMap) return;
+    const content = exportSubtreeAsMarkdown(saveTargetMap.root);
     triggerBlobDownload(content, filename);
-    showSaveModal = false;
+    saveTargetMap = null;
     showToast(`Gespeichert als ${filename}`);
   }
 
@@ -608,6 +674,16 @@
       >
         ↩
       </button>
+      <button
+        type="button"
+        class="tool-btn"
+        disabled={redoStack.length === 0}
+        onclick={handleRedo}
+        title="Rückgängig gemachte Aktion wiederholen"
+        aria-label="Wiederholen"
+      >
+        ↪
+      </button>
     </div>
   </header>
 
@@ -693,10 +769,10 @@
     </div>
   {/if}
 
-  {#if showSaveModal && activeMap}
+  {#if saveTargetMap}
     <SaveFileModal
-      defaultFilename={sanitizeFilename(activeMap.title)}
-      onClose={() => (showSaveModal = false)}
+      defaultFilename={sanitizeFilename(saveTargetMap.title)}
+      onClose={() => (saveTargetMap = null)}
       onSave={handleSaveFromModal}
     />
   {/if}
@@ -724,8 +800,8 @@
       onSelect={handleSelectMap}
       onRename={handleRenameMap}
       onRequestDelete={(map) => (deleteTargetMap = map)}
+      onSaveMapLocal={handleSaveMapLocal}
       onOpenNew={() => (showNewMapModal = true)}
-      onSaveLocal={handleSaveLocalFile}
       onOpenLocal={handleOpenLocalFileClick}
     />
   {/if}
@@ -810,19 +886,19 @@
   .toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
     flex-shrink: 0;
   }
 
   .tool-btn {
-    min-width: 44px;
+    min-width: 40px;
     min-height: 48px;
-    padding: 0 8px;
+    padding: 0 6px;
     border: 1.5px solid #e2e8f0;
     border-radius: 12px;
     background: #ffffff;
     color: #0f172a;
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 600;
     cursor: pointer;
     touch-action: manipulation;

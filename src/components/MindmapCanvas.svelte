@@ -691,7 +691,7 @@
     scale = clampScale(cam.scale);
   }
 
-  export async function centerOnNode(nodeId: string) {
+  export async function centerOnNode(nodeId: string, align: 'center' | 'right' = 'center') {
     await tick();
     if (!containerEl) return;
     const item = layout.nodes.find((n) => n.node.id === nodeId);
@@ -699,7 +699,11 @@
     const rect = containerEl.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
 
-    const targetX = rect.width / 2 - (item.x + item.width / 2) * scale;
+    const rightPad = 24;
+    const targetX =
+      align === 'right'
+        ? rect.width - rightPad - (item.x + item.width) * scale
+        : rect.width / 2 - (item.x + item.width / 2) * scale;
     const targetY = rect.height / 2 - (item.y + item.height / 2) * scale;
     animatePanTo(targetX, targetY);
   }

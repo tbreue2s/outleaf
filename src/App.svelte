@@ -223,7 +223,7 @@
     selectedNodeIds = [matchId];
     isMultiSelectMode = false;
     await tick();
-    await canvasRef?.centerOnNode(matchId);
+    await canvasRef?.centerOnNode(matchId, 'right');
   }
 
   async function openSearch() {

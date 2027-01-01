@@ -17,6 +17,7 @@
     type FileHandleLike,
   } from './lib/fileAccess';
   import {
+    exportNodesAsMarkdown,
     exportSubtreeAsMarkdown,
     inspectSubtreePaste,
     parseMarkdown,
@@ -31,8 +32,11 @@
   import {
     appendChildrenToNode,
     cloneTree,
-    deleteNodeById,
+    cloneTreeWithNewIds,
+    collectNodesInOrder,
+    deleteNodesByIds,
     findNodeById,
+    getNodeDepth,
     toggleNodeCollapsed,
     toggleSubtreeRecursive,
   } from './lib/tree';
@@ -52,11 +56,7 @@
   let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
 
-  let selectedNodeId: string | null = $state(
-    initial.maps.find((m) => m.id === initial.activeMapId)?.root.id ??
-      initial.maps[0]?.root.id ??
-      null,
-  );
+  let selectedNodeIds: string[] = $state([]);
   let internalClipboardText = $state('');
 
   const fileHandles = new Map<string, FileHandleLike>();
@@ -67,7 +67,7 @@
         label: string;
         mapId: string;
         root: TreeNode;
-        selectedNodeId: string | null;
+        selectedNodeIds: string[];
       }
     | {
         kind: 'delete-map';
@@ -75,7 +75,7 @@
         map: Mindmap;
         index: number;
         prevActiveMapId: string | null;
-        prevSelectedNodeId: string | null;
+        prevSelectedNodeIds: string[];
         deletedFileHandle?: FileHandleLike;
         deletedFileContent?: string;
       };
@@ -86,18 +86,18 @@
 
   const activeMap = $derived(maps.find((m) => m.id === activeMapId) ?? maps[0] ?? null);
 
-  const selectedNode = $derived.by(() => {
-    if (!activeMap) return null;
-    if (selectedNodeId) {
-      const found = findNodeById(activeMap.root, selectedNodeId);
-      if (found) return found;
-    }
-    return activeMap.root;
+  const selectedNodes = $derived.by(() => {
+    if (!activeMap || selectedNodeIds.length === 0) return [];
+    const set = new Set(selectedNodeIds);
+    return collectNodesInOrder(activeMap.root, set);
   });
 
-  const canModifySelectedBranch = $derived(
-    Boolean(activeMap && selectedNode && selectedNode.id !== activeMap.root.id),
-  );
+  const selectedNonRootNodes = $derived.by(() => {
+    if (!activeMap) return [];
+    return selectedNodes.filter((n) => n.id !== activeMap.root.id);
+  });
+
+  const canModifySelected = $derived(selectedNonRootNodes.length > 0);
 
   function persist() {
     savePersistedState({
@@ -126,7 +126,7 @@
         label,
         mapId: activeMap.id,
         root: cloneTree(activeMap.root),
-        selectedNodeId: selectedNode?.id ?? activeMap.root.id,
+        selectedNodeIds: [...selectedNodeIds],
       },
     ];
   }
@@ -138,6 +138,30 @@
       m.id === activeMap.id ? { ...m, root: nextRoot, updatedAt: Date.now() } : m,
     );
     persist();
+  }
+
+  function handleToggleSelectNode(nodeId: string) {
+    if (!activeMap) return;
+    if (selectedNodeIds.includes(nodeId)) {
+      selectedNodeIds = selectedNodeIds.filter((id) => id !== nodeId);
+      return;
+    }
+
+    const newDepth = getNodeDepth(activeMap.root, nodeId);
+    if (newDepth === -1) return;
+
+    if (selectedNodeIds.length > 0) {
+      const currentDepth = getNodeDepth(activeMap.root, selectedNodeIds[0]);
+      if (currentDepth === newDepth) {
+        selectedNodeIds = [...selectedNodeIds, nodeId];
+        return;
+      }
+      selectedNodeIds = [nodeId];
+      showToast(`Auswahl auf Ebene ${newDepth} gewechselt`);
+      return;
+    }
+
+    selectedNodeIds = [nodeId];
   }
 
   function handleToggleNode(nodeId: string) {
@@ -152,45 +176,75 @@
     }
   }
 
-  function handleLongPressNode(nodeId: string) {
+  function handleTripleTapNode(nodeId: string) {
     if (!activeMap) return;
     const existing = findNodeById(activeMap.root, nodeId);
     if (!existing || existing.children.length === 0) return;
+
+    // Coalesce the 2 preceding single-tap entries so one Undo reverts the whole triple-tap
+    const last = undoStack[undoStack.length - 1];
+    if (
+      last &&
+      last.kind === 'tree' &&
+      last.mapId === activeMap.id &&
+      (last.label === 'Zuklappen' || last.label === 'Aufklappen')
+    ) {
+      undoStack = undoStack.slice(0, -1);
+    }
+
     const isCollapsing = !existing.collapsed;
-    pushTreeUndo(isCollapsing ? 'Ast zuklappen' : 'Ast aufklappen');
+    const prev = undoStack[undoStack.length - 1];
+    if (
+      !prev ||
+      prev.kind !== 'tree' ||
+      prev.mapId !== activeMap.id ||
+      (prev.label !== 'Zuklappen' && prev.label !== 'Aufklappen')
+    ) {
+      pushTreeUndo(isCollapsing ? 'Ast zuklappen' : 'Ast aufklappen');
+    } else {
+      undoStack = [
+        ...undoStack.slice(0, -1),
+        { ...prev, label: isCollapsing ? 'Ast zuklappen' : 'Ast aufklappen' },
+      ];
+    }
+
     updateActiveRoot((root) => toggleSubtreeRecursive(root, nodeId));
     if (isCollapsing) {
       void canvasRef?.centerOnNode(nodeId);
     }
   }
 
-  function handleDeleteSelectedNode() {
-    if (!activeMap || !selectedNode || selectedNode.id === activeMap.root.id) return;
-    const target = selectedNode;
-    pushTreeUndo(`„${target.text}“ löschen`);
-    const { root: nextRoot, parentId } = deleteNodeById(activeMap.root, target.id);
-    updateActiveRoot(() => nextRoot);
-    selectedNodeId = parentId ?? activeMap.root.id;
-    showToast(`„${target.text}“ gelöscht`);
+  function handleDeleteSelectedNodes() {
+    if (!activeMap || selectedNonRootNodes.length === 0) return;
+    const count = selectedNonRootNodes.length;
+    const label =
+      count === 1 ? `„${selectedNonRootNodes[0].text}“ löschen` : `${count} Knoten löschen`;
+    pushTreeUndo(label);
+    const ids = new Set(selectedNonRootNodes.map((n) => n.id));
+    updateActiveRoot((root) => deleteNodesByIds(root, ids));
+    selectedNodeIds = [];
+    showToast(count === 1 ? `„${selectedNonRootNodes[0].text}“ gelöscht` : `${count} Knoten gelöscht`);
   }
 
-  async function handleCutSelectedNode() {
-    if (!activeMap || !selectedNode || selectedNode.id === activeMap.root.id) return;
-    const target = selectedNode;
-    const md = exportSubtreeAsMarkdown(target);
+  async function handleCutSelectedNodes() {
+    if (!activeMap || selectedNonRootNodes.length === 0) return;
+    const nodesToCut = selectedNonRootNodes;
+    const md = exportNodesAsMarkdown(nodesToCut);
     internalClipboardText = md;
     await copyTextToClipboard(md);
 
-    pushTreeUndo(`„${target.text}“ ausschneiden`);
-    const { root: nextRoot, parentId } = deleteNodeById(activeMap.root, target.id);
-    updateActiveRoot(() => nextRoot);
-    selectedNodeId = parentId ?? activeMap.root.id;
-    showToast(`„${target.text}“ ausgeschnitten`);
+    const count = nodesToCut.length;
+    const label = count === 1 ? `„${nodesToCut[0].text}“ ausschneiden` : `${count} Knoten ausschneiden`;
+    pushTreeUndo(label);
+    const ids = new Set(nodesToCut.map((n) => n.id));
+    updateActiveRoot((root) => deleteNodesByIds(root, ids));
+    selectedNodeIds = [];
+    showToast(count === 1 ? `„${nodesToCut[0].text}“ ausgeschnitten` : `${count} Knoten ausgeschnitten`);
   }
 
-  async function handlePasteUnderSelectedNode() {
+  async function handlePasteUnderSelected() {
     if (!activeMap) return;
-    const target = selectedNode ?? activeMap.root;
+    const targets = selectedNodes.length > 0 ? selectedNodes : [activeMap.root];
 
     const systemText = await readTextFromClipboard();
     const rawText =
@@ -203,20 +257,30 @@
 
     try {
       const inspection = inspectSubtreePaste(rawText);
-      const newNodes =
+      const baseNodes =
         inspection.kind === 'heading-with-bullets'
           ? resolveSubtreeImport(inspection, 'wrap-heading')
           : resolveSubtreeImport(inspection);
 
-      if (newNodes.length === 0) {
+      if (baseNodes.length === 0) {
         showToast('Keine gültigen Knoten in der Zwischenablage');
         return;
       }
 
-      pushTreeUndo(`Unter „${target.text}“ einfügen`);
-      updateActiveRoot((root) => appendChildrenToNode(root, target.id, newNodes));
-      selectedNodeId = target.id;
-      showToast(`${newNodes.length} Knoten eingefügt`);
+      pushTreeUndo(
+        targets.length === 1
+          ? `Unter „${targets[0].text}“ einfügen`
+          : `Unter ${targets.length} Knoten einfügen`,
+      );
+      updateActiveRoot((root) => {
+        let next = root;
+        targets.forEach((t, idx) => {
+          const nodesForTarget = idx === 0 ? baseNodes : baseNodes.map(cloneTreeWithNewIds);
+          next = appendChildrenToNode(next, t.id, nodesForTarget);
+        });
+        return next;
+      });
+      showToast(`${baseNodes.length} Knoten eingefügt`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Einfügen fehlgeschlagen');
     }
@@ -232,7 +296,7 @@
         m.id === entry.mapId ? { ...m, root: entry.root, updatedAt: Date.now() } : m,
       );
       activeMapId = entry.mapId;
-      selectedNodeId = entry.selectedNodeId;
+      selectedNodeIds = entry.selectedNodeIds;
       persist();
       showToast(`Rückgängig: ${entry.label}`);
       return;
@@ -243,7 +307,7 @@
     restored.splice(insertAt, 0, entry.map);
     maps = restored;
     activeMapId = entry.prevActiveMapId ?? entry.map.id;
-    selectedNodeId = entry.prevSelectedNodeId ?? entry.map.root.id;
+    selectedNodeIds = entry.prevSelectedNodeIds;
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
 
@@ -276,7 +340,7 @@
     }
     maps = [newMap, ...maps];
     activeMapId = newMap.id;
-    selectedNodeId = newMap.root.id;
+    selectedNodeIds = [];
     persist();
     showNewMapModal = false;
     showToast(`Mindmap „${newMap.title}“ angelegt`);
@@ -286,8 +350,7 @@
 
   function handleSelectMap(id: string) {
     activeMapId = id;
-    const found = maps.find((m) => m.id === id);
-    selectedNodeId = found?.root.id ?? null;
+    selectedNodeIds = [];
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
   }
@@ -313,7 +376,7 @@
 
     const index = maps.findIndex((m) => m.id === target.id);
     const prevActiveMapId = activeMapId;
-    const prevSelectedNodeId = selectedNodeId;
+    const prevSelectedNodeIds = [...selectedNodeIds];
     const handle = fileHandles.get(target.id);
     let deletedFileContent: string | undefined;
     let fileDeleted = false;
@@ -336,7 +399,7 @@
         map: target,
         index: Math.max(0, index),
         prevActiveMapId,
-        prevSelectedNodeId,
+        prevSelectedNodeIds,
         deletedFileHandle: fileDeleted ? handle : undefined,
         deletedFileContent: fileDeleted ? deletedFileContent : undefined,
       },
@@ -347,14 +410,13 @@
       const sample = createSampleMindmap();
       maps = [sample];
       activeMapId = sample.id;
-      selectedNodeId = sample.root.id;
     } else {
       maps = remaining;
       if (activeMapId === target.id) {
         activeMapId = remaining[0].id;
-        selectedNodeId = remaining[0].root.id;
       }
     }
+    selectedNodeIds = [];
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
     showToast(
@@ -455,12 +517,19 @@
     }
   }
 
-  async function handleCopyNodeMarkdown(node: TreeNode) {
-    const md = exportSubtreeAsMarkdown(node);
+  async function handleCopyFromMenu(node: TreeNode) {
+    const isMulti = selectedNodes.length > 1 && selectedNodeIds.includes(node.id);
+    const md = isMulti ? exportNodesAsMarkdown(selectedNodes) : exportSubtreeAsMarkdown(node);
     internalClipboardText = md;
     const ok = await copyTextToClipboard(md);
     activeMenuNode = null;
-    showToast(ok ? 'In Zwischenablage kopiert' : 'Kopieren fehlgeschlagen');
+    showToast(
+      ok
+        ? isMulti
+          ? `${selectedNodes.length} Knoten kopiert`
+          : 'In Zwischenablage kopiert'
+        : 'Kopieren fehlgeschlagen',
+    );
   }
 
   function handleImportSubtree(newNodes: TreeNode[]) {
@@ -468,7 +537,6 @@
     const targetId = importTargetNode.id;
     pushTreeUndo(`Unter „${importTargetNode.text}“ einfügen`);
     updateActiveRoot((root) => appendChildrenToNode(root, targetId, newNodes));
-    selectedNodeId = targetId;
     importTargetNode = null;
     showToast(`${newNodes.length} Unterknoten angehängt`);
   }
@@ -504,9 +572,9 @@
       <button
         type="button"
         class="tool-btn danger"
-        disabled={!canModifySelectedBranch}
-        onclick={handleDeleteSelectedNode}
-        title="Markierten Knoten & Unterknoten löschen"
+        disabled={!canModifySelected}
+        onclick={handleDeleteSelectedNodes}
+        title="Markierte Knoten & Unterknoten löschen"
         aria-label="Knoten löschen"
       >
         🗑
@@ -514,9 +582,9 @@
       <button
         type="button"
         class="tool-btn"
-        disabled={!canModifySelectedBranch}
-        onclick={handleCutSelectedNode}
-        title="Markierten Knoten & Unterknoten ausschneiden"
+        disabled={!canModifySelected}
+        onclick={handleCutSelectedNodes}
+        title="Markierte Knoten & Unterknoten ausschneiden"
         aria-label="Knoten ausschneiden"
       >
         ✂
@@ -524,7 +592,7 @@
       <button
         type="button"
         class="tool-btn"
-        onclick={handlePasteUnderSelectedNode}
+        onclick={handlePasteUnderSelected}
         title="Aus Zwischenablage unter markiertem Knoten einfügen"
         aria-label="Einfügen"
       >
@@ -557,10 +625,11 @@
         <MindmapCanvas
           bind:this={canvasRef}
           root={activeMap.root}
-          selectedNodeId={selectedNode?.id ?? null}
-          onSelectNode={(id) => (selectedNodeId = id)}
+          {selectedNodeIds}
+          onToggleSelectNode={handleToggleSelectNode}
+          onClearSelection={() => (selectedNodeIds = [])}
           onToggleNode={handleToggleNode}
-          onLongPressNode={handleLongPressNode}
+          onTripleTapNode={handleTripleTapNode}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
         />
       {/key}
@@ -608,10 +677,16 @@
           <button
             type="button"
             class="sheet-action-btn"
-            onclick={() => activeMenuNode && handleCopyNodeMarkdown(activeMenuNode)}
+            onclick={() => activeMenuNode && handleCopyFromMenu(activeMenuNode)}
           >
-            <span>Als Markdown kopieren</span>
-            <span class="sheet-sub">Relativ ab diesem Knoten</span>
+            <span>
+              {#if selectedNodes.length > 1 && selectedNodeIds.includes(activeMenuNode.id)}
+                Auswahl ({selectedNodes.length}) als Markdown kopieren
+              {:else}
+                Als Markdown kopieren
+              {/if}
+            </span>
+            <span class="sheet-sub">Relativ als Markdown-Outline</span>
           </button>
         </div>
       </div>

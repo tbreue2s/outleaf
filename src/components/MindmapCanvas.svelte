@@ -5,19 +5,21 @@
 
   interface Props {
     root: TreeNode;
-    selectedNodeId: string | null;
-    onSelectNode: (nodeId: string) => void;
+    selectedNodeIds: string[];
+    onToggleSelectNode: (nodeId: string) => void;
+    onClearSelection: () => void;
     onToggleNode: (nodeId: string) => void;
-    onLongPressNode: (nodeId: string) => void;
+    onTripleTapNode: (nodeId: string) => void;
     onOpenNodeMenu: (node: TreeNode) => void;
   }
 
   let {
     root,
-    selectedNodeId,
-    onSelectNode,
+    selectedNodeIds,
+    onToggleSelectNode,
+    onClearSelection,
     onToggleNode,
-    onLongPressNode,
+    onTripleTapNode,
     onOpenNodeMenu,
   }: Props = $props();
 
@@ -25,6 +27,7 @@
   const MAX_SCALE = 2.5;
   const LONG_PRESS_MS = 500;
   const MOVE_THRESHOLD_PX = 8;
+  const TRIPLE_TAP_WINDOW_MS = 380;
 
   let containerEl: HTMLDivElement | undefined = $state();
   let panX = $state(32);
@@ -43,6 +46,9 @@
   const activePointers = new Map<number, { x: number; y: number }>();
   let lastPinchDist = 0;
   let lastPinchMid: { x: number; y: number } | null = null;
+
+  const selectedSet = $derived(new Set(selectedNodeIds));
+  let tapTracker: { nodeId: string; count: number; lastTime: number } | null = null;
 
   let pressState: {
     pointerId: number;
@@ -141,11 +147,11 @@
         timer = setTimeout(() => {
           if (pressState && pressState.pointerId === e.pointerId && !pressState.moved) {
             pressState.longPressTriggered = true;
+            tapTracker = null;
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
-            onSelectNode(nodeId);
-            onLongPressNode(nodeId);
+            onToggleSelectNode(nodeId);
           }
         }, LONG_PRESS_MS);
       }
@@ -222,13 +228,33 @@
     if (pressState && pressState.pointerId === e.pointerId) {
       clearLongPressTimer();
       if (
-        pressState.nodeId &&
         !pressState.moved &&
         !pressState.longPressTriggered &&
         activePointers.size === 0
       ) {
-        onSelectNode(pressState.nodeId);
-        onToggleNode(pressState.nodeId);
+        if (pressState.nodeId) {
+          const now = performance.now();
+          if (
+            tapTracker &&
+            tapTracker.nodeId === pressState.nodeId &&
+            now - tapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS
+          ) {
+            tapTracker.count += 1;
+            tapTracker.lastTime = now;
+          } else {
+            tapTracker = { nodeId: pressState.nodeId, count: 1, lastTime: now };
+          }
+
+          if (tapTracker.count >= 3) {
+            tapTracker = null;
+            onTripleTapNode(pressState.nodeId);
+          } else {
+            onToggleNode(pressState.nodeId);
+          }
+        } else {
+          tapTracker = null;
+          onClearSelection();
+        }
       }
       pressState = null;
     }
@@ -350,7 +376,7 @@
           'mindmap-node',
           `depth-${Math.min(item.depth, 4)}`,
           item.depth === 0 && 'is-root',
-          item.node.id === selectedNodeId && 'is-selected',
+          selectedSet.has(item.node.id) && 'is-selected',
           item.node.children.length > 0 && 'has-children',
         ]}
         style="transform: translate3d({item.x}px, {item.y}px, 0); --accent: {item.color};"
@@ -373,7 +399,6 @@
           aria-label="Aktionen für {item.node.text}"
           onclick={(e) => {
             e.stopPropagation();
-            onSelectNode(item.node.id);
             onOpenNodeMenu(item.node);
           }}
           onpointerdown={(e) => e.stopPropagation()}
@@ -385,7 +410,7 @@
   </div>
 
   <div class="gesture-hint">
-    Tippen: Auf/Zu · Gedrückt halten: Ast komplett Auf/Zu · 2 Finger: Zoom
+    Tippen: Auf/Zu · 3× Tippen: Ast komplett Auf/Zu · Gedrückt halten: Markieren
   </div>
 </div>
 

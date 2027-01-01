@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  exportNodesAsMarkdown,
   exportSubtreeAsMarkdown,
   inspectSubtreePaste,
   parseMarkdown,
@@ -10,6 +11,7 @@ import {
   collapseAllNodes,
   collapseSubtreeRecursive,
   deleteNodeById,
+  deleteNodesByIds,
   expandSubtreeRecursive,
   getNodeDepth,
   toggleNodeCollapsed,
@@ -315,5 +317,14 @@ describe('Collapse / Expand State & Preservation', () => {
     expect(res.parentId).toBe(parsed.root.id);
     expect(res.root.children).toHaveLength(1);
     expect(res.root.children[0].text).toBe('Branch B');
+
+    // Multi-node delete & multi-node markdown export
+    const multiMd = exportNodesAsMarkdown(parsed.root.children);
+    expect(multiMd).toBe(`- Branch A\n  - Leaf A1\n- Branch B`);
+    const afterMultiDelete = deleteNodesByIds(
+      parsed.root,
+      new Set([parsed.root.children[0].id, parsed.root.children[1].id]),
+    );
+    expect(afterMultiDelete.children).toHaveLength(0);
   });
 });

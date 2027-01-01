@@ -286,3 +286,22 @@ export function exportSubtreeAsMarkdown(node: TreeNode): string {
   visit(node.children, 1);
   return lines.join('\n');
 }
+
+export function exportNodesAsMarkdown(nodes: TreeNode[]): string {
+  if (nodes.length === 0) return '';
+  if (nodes.length === 1) return exportSubtreeAsMarkdown(nodes[0]);
+
+  const lines: string[] = [];
+  function visit(children: TreeNode[], depth: number): void {
+    const indent = '  '.repeat(depth - 1);
+    for (const child of children) {
+      lines.push(`${indent}- ${child.text}`);
+      if (child.children.length > 0) {
+        visit(child.children, depth + 1);
+      }
+    }
+  }
+
+  visit(nodes, 1);
+  return lines.join('\n');
+}

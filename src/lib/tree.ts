@@ -1,3 +1,4 @@
+import { createNodeId } from './parser';
 import type { TreeNode } from './types';
 
 export function cloneTree(node: TreeNode): TreeNode {
@@ -6,6 +7,15 @@ export function cloneTree(node: TreeNode): TreeNode {
     text: node.text,
     collapsed: node.collapsed,
     children: node.children.map(cloneTree),
+  };
+}
+
+export function cloneTreeWithNewIds(node: TreeNode): TreeNode {
+  return {
+    id: createNodeId(),
+    text: node.text,
+    collapsed: node.collapsed,
+    children: node.children.map(cloneTreeWithNewIds),
   };
 }
 
@@ -205,4 +215,43 @@ export function deleteNodeById(
 
   const nextRoot = visit(root);
   return { root: nextRoot, parentId: deletedParentId };
+}
+
+/**
+ * Deletes all non-root nodes whose ids are in `nodeIds` (and their descendants).
+ */
+export function deleteNodesByIds(root: TreeNode, nodeIds: ReadonlySet<string>): TreeNode {
+  if (nodeIds.size === 0) return root;
+
+  function visit(node: TreeNode): TreeNode {
+    const filtered = node.children.filter((c) => !nodeIds.has(c.id));
+    let changed = filtered.length !== node.children.length;
+    const nextChildren = filtered.map((child) => {
+      const updated = visit(child);
+      if (updated !== child) {
+        changed = true;
+      }
+      return updated;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+  }
+
+  return visit(root);
+}
+
+/**
+ * Collects nodes matching `nodeIds` in pre-order tree traversal order.
+ */
+export function collectNodesInOrder(root: TreeNode, nodeIds: ReadonlySet<string>): TreeNode[] {
+  const result: TreeNode[] = [];
+  function visit(node: TreeNode) {
+    if (nodeIds.has(node.id)) {
+      result.push(node);
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  }
+  visit(root);
+  return result;
 }

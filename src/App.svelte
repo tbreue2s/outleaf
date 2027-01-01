@@ -1125,9 +1125,9 @@
         aria-label="Alle zuklappen"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="5" y1="5" x2="5" y2="19"></line>
-          <polyline points="13 7 9 12 13 17"></polyline>
-          <polyline points="18 7 14 12 18 17"></polyline>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="8 4 12 9 16 4"></polyline>
+          <polyline points="8 20 12 15 16 20"></polyline>
         </svg>
       </button>
       <button
@@ -1138,9 +1138,9 @@
         aria-label="Alle aufklappen"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <line x1="5" y1="5" x2="5" y2="19"></line>
-          <polyline points="9 7 13 12 9 17"></polyline>
-          <polyline points="14 7 18 12 14 17"></polyline>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="8 8 12 4 16 8"></polyline>
+          <polyline points="8 16 12 20 16 16"></polyline>
         </svg>
       </button>
       <button

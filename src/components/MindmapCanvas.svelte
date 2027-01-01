@@ -2,10 +2,10 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import { computeFitCamera, computeTreeLayout, type NodeSize } from '../lib/layout';
   import {
-    computeRadialMenuLayout,
-    hitTestRadialSlot,
-    type RadialMenuLayout,
-    type RadialSlotId,
+    computePlusMenuLayout,
+    hitTestPlusMenuSlot,
+    type PlusMenuLayout,
+    type PlusMenuSlotId,
   } from '../lib/radialMenu';
   import { canMoveNodesToTarget, findNodeById } from '../lib/tree';
   import type { TreeNode } from '../lib/types';
@@ -15,10 +15,9 @@
     selectedNodeIds: string[];
     activeSearchMatchId?: string | null;
     isMultiSelectMode: boolean;
-    pickMoveActive: boolean;
     onShortTapNode: (nodeId: string) => void;
-    onRadialCreate: (nodeId: string, position: 'above' | 'below' | 'child') => void;
-    onStartPickMoveTarget: (nodeId: string) => void;
+    onOpenCreateSheet: (nodeId: string, mode: 'add-child' | 'add-above' | 'add-below') => void;
+    onOpenNodePopover: (node: TreeNode, anchor: { x: number; y: number }) => void;
     onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
     onDropNodes: (nodeIds: string[], targetId: string) => void;
     onDropNodesBetween: (nodeIds: string[], parentId: string, insertIndex: number) => void;
@@ -30,10 +29,9 @@
     selectedNodeIds,
     activeSearchMatchId = null,
     isMultiSelectMode,
-    pickMoveActive,
     onShortTapNode,
-    onRadialCreate,
-    onStartPickMoveTarget,
+    onOpenCreateSheet,
+    onOpenNodePopover,
     onTempExpandNode,
     onDropNodes,
     onDropNodesBetween,
@@ -42,7 +40,8 @@
 
   const MIN_SCALE = 0.25;
   const MAX_SCALE = 2.5;
-  const LONG_PRESS_MS = 400;
+  const NODE_LONG_PRESS_MS = 380;
+  const PLUS_LONG_PRESS_MS = 300;
   const MOVE_THRESHOLD_PX = 8;
   const DOUBLE_TAP_WINDOW_MS = 360;
   const HOVER_EXPAND_MS = 550;
@@ -64,15 +63,27 @@
 
   const selectedSet = $derived(new Set(selectedNodeIds));
 
-  interface RadialState {
+  const activeNodeLayout = $derived.by(() => {
+    if (isMultiSelectMode || selectedNodeIds.length !== 1) return null;
+    return layout.nodes.find((n) => n.node.id === selectedNodeIds[0]) ?? null;
+  });
+
+  // + Button 2-slot vertical swipe menu state
+  interface PlusMenuState {
     pointerId: number;
     nodeId: string;
-    layout: RadialMenuLayout;
-    activeSlotId: RadialSlotId | null;
+    layout: PlusMenuLayout;
+    activeSlotId: PlusMenuSlotId | null;
     isStickyOpen: boolean;
   }
 
-  let radialState = $state<RadialState | null>(null);
+  let plusMenu = $state<PlusMenuState | null>(null);
+  let plusPressState: {
+    pointerId: number;
+    nodeId: string;
+    timer: ReturnType<typeof setTimeout> | null;
+    triggered: boolean;
+  } | null = null;
 
   interface BetweenTarget {
     parentId: string;
@@ -133,6 +144,13 @@
     if (pressState?.timer) {
       clearTimeout(pressState.timer);
       pressState.timer = null;
+    }
+  }
+
+  function clearPlusTimer() {
+    if (plusPressState?.timer) {
+      clearTimeout(plusPressState.timer);
+      plusPressState.timer = null;
     }
   }
 
@@ -353,39 +371,88 @@
     }
   }
 
-  function startDragFromRadial(nodeId: string, pointerId: number, clientX: number, clientY: number) {
-    const rawIds = selectedSet.has(nodeId) ? selectedNodeIds : [nodeId];
-    const draggableIds = rawIds.filter((id) => id !== root.id);
-    if (draggableIds.length === 0) return;
+  function handlePlusPointerDown(e: PointerEvent, nodeId: string) {
+    e.stopPropagation();
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const targetEl = e.currentTarget as HTMLElement;
+    targetEl.setPointerCapture?.(e.pointerId);
 
-    const firstNode = findNodeById(root, draggableIds[0]);
-    const label =
-      draggableIds.length === 1
-        ? (firstNode?.text ?? 'Knoten')
-        : `${draggableIds.length} Knoten verschieben`;
+    clearPlusTimer();
+    const timer = setTimeout(() => {
+      if (plusPressState && plusPressState.pointerId === e.pointerId) {
+        plusPressState.triggered = true;
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(15);
+        }
+        if (nodeId === root.id) {
+          plusPressState = null;
+          onOpenCreateSheet(nodeId, 'add-child');
+          return;
+        }
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
+        plusMenu = {
+          pointerId: e.pointerId,
+          nodeId,
+          layout: computePlusMenuLayout({
+            anchorX: e.clientX,
+            anchorY: e.clientY,
+            viewportWidth: vw,
+            viewportHeight: vh,
+          }),
+          activeSlotId: null,
+          isStickyOpen: false,
+        };
+      }
+    }, PLUS_LONG_PRESS_MS);
 
-    radialState = null;
-    dragState = {
-      pointerId,
-      nodeIds: draggableIds,
-      label,
-      hasDragged: true,
-      clientX,
-      clientY,
-      dropTargetId: null,
-      betweenTarget: null,
+    plusPressState = {
+      pointerId: e.pointerId,
+      nodeId,
+      timer,
+      triggered: false,
     };
-    updateDropTargetFromCoords(clientX, clientY);
-    updateEdgeScrollVelocity(clientX, clientY);
   }
 
-  function executeRadialAction(nodeId: string, slotId: RadialSlotId) {
-    radialState = null;
-    if (slotId === 'above' || slotId === 'below' || slotId === 'child') {
-      onRadialCreate(nodeId, slotId);
-    } else if (slotId === 'move') {
-      onStartPickMoveTarget(nodeId);
+  function handlePlusPointerMove(e: PointerEvent) {
+    if (plusMenu && !plusMenu.isStickyOpen && plusMenu.pointerId === e.pointerId) {
+      e.stopPropagation();
+      const hit = hitTestPlusMenuSlot(plusMenu.layout, e.clientX, e.clientY);
+      const nextId = hit?.id ?? null;
+      if (nextId !== plusMenu.activeSlotId) {
+        plusMenu.activeSlotId = nextId;
+        if (nextId && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(8);
+        }
+      }
     }
+  }
+
+  function handlePlusPointerUp(e: PointerEvent) {
+    e.stopPropagation();
+    clearPlusTimer();
+
+    if (plusMenu && !plusMenu.isStickyOpen && plusMenu.pointerId === e.pointerId) {
+      const slotId = plusMenu.activeSlotId;
+      const nodeId = plusMenu.nodeId;
+      plusPressState = null;
+      if (slotId) {
+        plusMenu = null;
+        onOpenCreateSheet(nodeId, slotId === 'above' ? 'add-above' : 'add-below');
+      } else {
+        plusMenu.isStickyOpen = true;
+      }
+      return;
+    }
+
+    if (plusPressState && plusPressState.pointerId === e.pointerId && !plusPressState.triggered) {
+      const nodeId = plusPressState.nodeId;
+      plusPressState = null;
+      onOpenCreateSheet(nodeId, 'add-child');
+      return;
+    }
+
+    plusPressState = null;
   }
 
   function cancelPanAnimation() {
@@ -436,13 +503,13 @@
   function handleCanvasPointerDown(e: PointerEvent) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
-    // If sticky radial menu is open, let button clicks handle themselves; tapping elsewhere closes it
     const target = e.target as HTMLElement | null;
-    if (radialState?.isStickyOpen) {
-      if (target?.closest('[data-radial-ui]')) {
-        return;
-      }
-      radialState = null;
+    if (plusMenu?.isStickyOpen) {
+      if (target?.closest('[data-plus-menu]')) return;
+      plusMenu = null;
+      return;
+    }
+    if (target?.closest('[data-node-action-btn]')) {
       return;
     }
 
@@ -455,7 +522,6 @@
       stopEdgeScroll();
       emptyTapTracker = null;
       oneFingerZoomState = null;
-      radialState = null;
       if (dragState) {
         restoreTempExpanded(null);
         dragState = null;
@@ -474,7 +540,7 @@
       const nodeId = nodeEl?.dataset.nodeId ?? null;
       let timer: ReturnType<typeof setTimeout> | null = null;
 
-      if (!nodeId && emptyTapTracker && !pickMoveActive) {
+      if (!nodeId && emptyTapTracker) {
         const now = performance.now();
         if (
           now - emptyTapTracker.lastTime <= DOUBLE_TAP_WINDOW_MS &&
@@ -492,31 +558,35 @@
         }
       }
 
-      if (nodeId && !isMultiSelectMode && !pickMoveActive) {
+      // Long-Press on a non-root node starts Drag-and-Drop directly
+      if (nodeId && !isMultiSelectMode && nodeId !== root.id) {
         timer = setTimeout(() => {
           if (pressState && pressState.pointerId === e.pointerId && !pressState.moved) {
             pressState.longPressTriggered = true;
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
-            const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
-            const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
-            const menuLayout = computeRadialMenuLayout({
-              anchorX: e.clientX,
-              anchorY: e.clientY,
-              viewportWidth: vw,
-              viewportHeight: vh,
-              isRoot: nodeId === root.id,
-            });
-            radialState = {
-              pointerId: e.pointerId,
-              nodeId,
-              layout: menuLayout,
-              activeSlotId: null,
-              isStickyOpen: false,
-            };
+            const rawIds = selectedSet.has(nodeId) ? selectedNodeIds : [nodeId];
+            const draggableIds = rawIds.filter((id) => id !== root.id);
+            if (draggableIds.length > 0) {
+              const firstNode = findNodeById(root, draggableIds[0]);
+              const label =
+                draggableIds.length === 1
+                  ? (firstNode?.text ?? 'Knoten')
+                  : `${draggableIds.length} Knoten verschieben`;
+              dragState = {
+                pointerId: e.pointerId,
+                nodeIds: draggableIds,
+                label,
+                hasDragged: false,
+                clientX: e.clientX,
+                clientY: e.clientY,
+                dropTargetId: null,
+                betweenTarget: null,
+              };
+            }
           }
-        }, LONG_PRESS_MS);
+        }, NODE_LONG_PRESS_MS);
       }
 
       pressState = {
@@ -578,36 +648,22 @@
         return;
       }
 
-      if (radialState && !radialState.isStickyOpen && radialState.pointerId === e.pointerId) {
-        const hit = hitTestRadialSlot(radialState.layout, e.clientX, e.clientY);
-        const nextSlotId = hit?.id ?? null;
-
-        if (nextSlotId !== radialState.activeSlotId) {
-          radialState.activeSlotId = nextSlotId;
-          if (nextSlotId && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-            navigator.vibrate(8);
-          }
-        }
-
-        // Only "Verschieben" transitions to Drag-and-Drop if the finger continues outward;
-        // Create slots (Drüber, Drunter, Kind) NEVER trigger drag-and-drop!
-        if (radialState.activeSlotId === 'move') {
-          const distFromCenter = Math.hypot(
-            e.clientX - radialState.layout.centerX,
-            e.clientY - radialState.layout.centerY,
-          );
-          if (distFromCenter > radialState.layout.radius + 26) {
-            startDragFromRadial(radialState.nodeId, e.pointerId, e.clientX, e.clientY);
-          }
-        }
-        return;
-      }
-
       if (dragState && dragState.pointerId === e.pointerId) {
         dragState.clientX = e.clientX;
         dragState.clientY = e.clientY;
-        updateDropTargetFromCoords(e.clientX, e.clientY);
-        updateEdgeScrollVelocity(e.clientX, e.clientY);
+        if (!dragState.hasDragged && pressState) {
+          const distFromStart = Math.hypot(
+            e.clientX - pressState.startX,
+            e.clientY - pressState.startY,
+          );
+          if (distFromStart > 5) {
+            dragState.hasDragged = true;
+          }
+        }
+        if (dragState.hasDragged) {
+          updateDropTargetFromCoords(e.clientX, e.clientY);
+          updateEdgeScrollVelocity(e.clientX, e.clientY);
+        }
         return;
       }
 
@@ -642,21 +698,6 @@
       oneFingerZoomState = null;
       if (!finishedZoom.hasMoved) {
         zoomAtPoint(finishedZoom.anchorX, finishedZoom.anchorY, 1.35);
-      }
-      return;
-    }
-
-    if (radialState && !radialState.isStickyOpen && radialState.pointerId === e.pointerId) {
-      const activeSlot = radialState.activeSlotId;
-      const nodeId = radialState.nodeId;
-      clearLongPressTimer();
-      pressState = null;
-
-      if (activeSlot) {
-        executeRadialAction(nodeId, activeSlot);
-      } else {
-        // Released in center/dead-zone -> keep radial menu open for tap fallback
-        radialState.isStickyOpen = true;
       }
       return;
     }
@@ -700,9 +741,7 @@
           onShortTapNode(pressState.nodeId);
         } else {
           onClearSelection();
-          if (!pickMoveActive) {
-            emptyTapTracker = { lastTime: performance.now(), x: e.clientX, y: e.clientY };
-          }
+          emptyTapTracker = { lastTime: performance.now(), x: e.clientX, y: e.clientY };
         }
       }
       pressState = null;
@@ -777,7 +816,6 @@
         const parentBottom = (parentItem.y + parentItem.height) * scale + targetY;
 
         if (parentTop < pad) {
-          // Parent is above viewport -> shift down just enough to show parent at top edge
           const shiftForParent = pad - parentItem.y * scale;
           const nodeBottomAtShift = (item.y + item.height) * scale + shiftForParent;
           targetY =
@@ -785,11 +823,9 @@
               ? shiftForParent
               : rect.height - pad - (item.y + item.height) * scale;
         } else if (parentBottom > rect.height - pad) {
-          // Parent is below viewport -> shift up just enough to show parent at bottom edge
           const shiftForParent = rect.height - pad - (parentItem.y + parentItem.height) * scale;
           const nodeTopAtShift = item.y * scale + shiftForParent;
-          targetY =
-            nodeTopAtShift >= pad ? shiftForParent : pad - item.y * scale;
+          targetY = nodeTopAtShift >= pad ? shiftForParent : pad - item.y * scale;
         }
       }
     }
@@ -827,6 +863,7 @@
 
   onDestroy(() => {
     clearLongPressTimer();
+    clearPlusTimer();
     clearHoverExpandTimer();
     stopEdgeScroll();
     cancelPanAnimation();
@@ -835,8 +872,8 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key === 'Escape' && radialState) {
-      radialState = null;
+    if (e.key === 'Escape' && plusMenu) {
+      plusMenu = null;
     }
   }}
 />
@@ -907,6 +944,7 @@
         </div>
       </div>
     {/each}
+
     {#if dragState?.hasDragged && dragState.betweenTarget}
       <div
         class="insert-indicator"
@@ -915,33 +953,58 @@
     {/if}
   </div>
 
-  {#if radialState}
-    <div class="radial-overlay" data-radial-ui="true">
+  {#if activeNodeLayout && !dragState?.hasDragged}
+    {@const screenX = panX + (activeNodeLayout.x + activeNodeLayout.width) * scale + 10}
+    {@const screenY = panY + (activeNodeLayout.y + activeNodeLayout.height / 2) * scale}
+    <div
+      class="node-floating-actions"
+      data-node-action-btn="true"
+      style="transform: translate3d({screenX}px, {screenY}px, 0) translateY(-50%);"
+    >
       <button
         type="button"
-        class="radial-center-cancel"
-        style="transform: translate3d({radialState.layout.centerX - 22}px, {radialState.layout.centerY - 22}px, 0);"
-        aria-label="Menü schließen"
-        onclick={() => (radialState = null)}
+        class="floating-action-btn plus"
+        aria-label="Knoten anlegen (kurz: Kind, halten: Drüber/Drunter)"
+        onpointerdown={(e) => handlePlusPointerDown(e, activeNodeLayout.node.id)}
+        onpointermove={handlePlusPointerMove}
+        onpointerup={handlePlusPointerUp}
+        onpointercancel={handlePlusPointerUp}
+        oncontextmenu={(e) => e.preventDefault()}
       >
-        ✕
+        +
       </button>
+      <button
+        type="button"
+        class="floating-action-btn more"
+        aria-label="Knoten-Menü öffnen"
+        onclick={(e) => {
+          e.stopPropagation();
+          onOpenNodePopover(activeNodeLayout.node, { x: e.clientX, y: e.clientY });
+        }}
+        onpointerdown={(e) => e.stopPropagation()}
+      >
+        ⋯
+      </button>
+    </div>
+  {/if}
 
-      {#each radialState.layout.slots as slot (slot.id)}
-        {#if slot.enabled}
-          <button
-            type="button"
-            class={[
-              'radial-slot-btn',
-              radialState.activeSlotId === slot.id && 'is-hovered',
-            ]}
-            style="transform: translate3d({slot.x}px, {slot.y}px, 0) translate(-50%, -50%);"
-            onclick={() => radialState && executeRadialAction(radialState.nodeId, slot.id)}
-          >
-            <span class="radial-icon">{slot.icon}</span>
-            <span class="radial-label">{slot.label}</span>
-          </button>
-        {/if}
+  {#if plusMenu}
+    <div class="plus-menu-overlay" data-plus-menu="true">
+      {#each plusMenu.layout.slots as slot (slot.id)}
+        <button
+          type="button"
+          class={['plus-slot-btn', plusMenu.activeSlotId === slot.id && 'is-hovered']}
+          style="transform: translate3d({slot.x}px, {slot.y}px, 0) translate(-50%, -50%);"
+          onclick={() => {
+            if (!plusMenu) return;
+            const nodeId = plusMenu.nodeId;
+            plusMenu = null;
+            onOpenCreateSheet(nodeId, slot.id === 'above' ? 'add-above' : 'add-below');
+          }}
+        >
+          <span>{slot.icon}</span>
+          <span>{slot.label}</span>
+        </button>
       {/each}
     </div>
   {/if}
@@ -955,9 +1018,9 @@
     </div>
   {/if}
 
-  {#if selectedNodeIds.length === 0 && !isMultiSelectMode && !pickMoveActive && !radialState}
+  {#if !isMultiSelectMode && !plusMenu}
     <div class="gesture-hint">
-      Tippen: Auf/Zu · Halten: Menü · Hintergrund 2×+Ziehen: Zoom
+      Tippen: Wählen/Klappen · Halten: Ziehen · Hintergrund 2×+Ziehen: Zoom
     </div>
   {/if}
 </div>
@@ -1161,6 +1224,83 @@
     border-color: rgba(255, 255, 255, 0.45);
   }
 
+  .node-floating-actions {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: auto;
+  }
+
+  .floating-action-btn {
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 999px;
+    border: 2px solid #0f766e;
+    background: #ffffff;
+    color: #0f766e;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .floating-action-btn.plus {
+    background: #0f766e;
+    color: #ffffff;
+  }
+
+  .floating-action-btn.more {
+    border-color: #cbd5e1;
+    color: #334155;
+    font-size: 18px;
+  }
+
+  .plus-menu-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    pointer-events: none;
+  }
+
+  .plus-slot-btn {
+    position: fixed;
+    top: 0;
+    left: 0;
+    min-width: 112px;
+    min-height: 44px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    border: 2px solid #0f766e;
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 14px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.2);
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  .plus-slot-btn.is-hovered {
+    background: #0f766e;
+    color: #ffffff;
+  }
+
   .insert-indicator {
     position: absolute;
     top: -2px;
@@ -1181,71 +1321,6 @@
     height: 12px;
     border-radius: 999px;
     background: #0284c7;
-  }
-
-  .radial-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 42;
-    pointer-events: none;
-  }
-
-  .radial-center-cancel {
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 44px;
-    height: 44px;
-    border-radius: 999px;
-    border: 2px solid #cbd5e1;
-    background: rgba(255, 255, 255, 0.94);
-    color: #475569;
-    font-size: 16px;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.18);
-    pointer-events: auto;
-    cursor: pointer;
-  }
-
-  .radial-slot-btn {
-    position: fixed;
-    top: 0;
-    left: 0;
-    min-width: 108px;
-    min-height: 44px;
-    padding: 6px 12px;
-    border-radius: 999px;
-    border: 2px solid #0f766e;
-    background: #ffffff;
-    color: #0f172a;
-    font-size: 13px;
-    font-weight: 700;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    box-shadow: 0 8px 20px rgba(15, 23, 42, 0.18);
-    pointer-events: auto;
-    cursor: pointer;
-    transition: transform 0.08s ease, background 0.08s ease, color 0.08s ease;
-  }
-
-  .radial-slot-btn.is-hovered {
-    background: #0f766e;
-    color: #ffffff;
-    box-shadow: 0 10px 24px rgba(15, 118, 110, 0.35);
-  }
-
-  .radial-icon {
-    font-size: 15px;
-    line-height: 1;
-  }
-
-  .radial-label {
-    white-space: nowrap;
   }
 
   .drag-ghost {

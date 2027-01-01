@@ -7,43 +7,46 @@
   interface Props {
     mode: NodeEditMode;
     targetText: string;
+    isRoot: boolean;
     internalClipboardCount: number;
     onClose: () => void;
-    onSave: (text: string) => void;
-    onPasteInternalNodes: () => void;
+    onSave: (text: string, activeMode: NodeEditMode) => void;
+    onPasteInternalNodes: (activeMode: 'add-above' | 'add-below' | 'add-child') => void;
   }
 
   let {
     mode,
     targetText,
+    isRoot,
     internalClipboardCount,
     onClose,
     onSave,
     onPasteInternalNodes,
   }: Props = $props();
 
+  let activeMode = $state<NodeEditMode>(untrack(() => mode));
   let value = $state(untrack(() => (mode === 'rename' ? targetText : '')));
   let clipboardError = $state('');
   let inputEl: HTMLInputElement | undefined = $state();
 
   const title = $derived(
-    mode === 'add-child'
+    activeMode === 'add-child'
       ? 'Neues Kind'
-      : mode === 'add-above'
+      : activeMode === 'add-above'
         ? 'Neuer Knoten drüber'
-        : mode === 'add-below'
+        : activeMode === 'add-below'
           ? 'Neuer Knoten drunter'
           : 'Knoten bearbeiten',
   );
 
   const contextLabel = $derived(
-    mode === 'add-child' ? 'Unter' : mode === 'add-above' ? 'Über' : 'Unterhalb von',
+    activeMode === 'add-child' ? 'Unter' : activeMode === 'add-above' ? 'Über' : 'Unterhalb von',
   );
 
   onMount(() => {
     requestAnimationFrame(() => {
       inputEl?.focus();
-      if (mode === 'rename') {
+      if (activeMode === 'rename') {
         inputEl?.select();
       }
     });
@@ -53,7 +56,7 @@
     e.preventDefault();
     const trimmed = value.trim();
     if (!trimmed) return;
-    onSave(trimmed);
+    onSave(trimmed, activeMode);
   }
 
   async function handlePasteSystemText() {
@@ -92,7 +95,39 @@
     </div>
 
     <form onsubmit={handleSubmit} class="modal-body">
-      {#if mode !== 'rename'}
+      {#if activeMode !== 'rename'}
+        <div class="mode-switcher" role="tablist" aria-label="Einfügeposition">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'add-child'}
+            class={['mode-tab', activeMode === 'add-child' && 'is-active']}
+            onclick={() => (activeMode = 'add-child')}
+          >
+            ↳ Kind
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'add-above'}
+            disabled={isRoot}
+            class={['mode-tab', activeMode === 'add-above' && 'is-active']}
+            onclick={() => (activeMode = 'add-above')}
+          >
+            ↑ Drüber
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'add-below'}
+            disabled={isRoot}
+            class={['mode-tab', activeMode === 'add-below' && 'is-active']}
+            onclick={() => (activeMode = 'add-below')}
+          >
+            ↓ Drunter
+          </button>
+        </div>
+
         <div class="context-pill">
           {contextLabel}: <strong>{targetText}</strong>
         </div>
@@ -101,9 +136,13 @@
           <button
             type="button"
             class="btn-internal-paste"
-            onclick={onPasteInternalNodes}
+            onclick={() => {
+              if (activeMode !== 'rename') {
+                onPasteInternalNodes(activeMode);
+              }
+            }}
           >
-            📋 {internalClipboardCount} {internalClipboardCount === 1 ? 'Knoten' : 'Knoten'} hier einfügen
+            📋 {internalClipboardCount} Knoten hier einfügen
           </button>
         {/if}
       {/if}
@@ -141,6 +180,37 @@
 </div>
 
 <style>
+  .mode-switcher {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    padding: 4px;
+    border-radius: 12px;
+    background: #f1f5f9;
+  }
+
+  .mode-tab {
+    min-height: 40px;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: #475569;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .mode-tab.is-active {
+    background: #ffffff;
+    color: #0f766e;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  }
+
+  .mode-tab:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+
   .context-pill {
     padding: 8px 12px;
     border-radius: 10px;

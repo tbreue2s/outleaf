@@ -7,7 +7,7 @@ import {
   parseMarkdown,
   resolveSubtreeImport,
 } from '../src/lib/parser';
-import { computeRadialMenuLayout, isCreateRadialSlot } from '../src/lib/radialMenu';
+import { computePlusMenuLayout, hitTestPlusMenuSlot } from '../src/lib/radialMenu';
 import {
   addChildToNode,
   addSiblingAfterNode,
@@ -531,35 +531,26 @@ describe('Search, Temporary Expand & Focus Helpers', () => {
     expect(updatedAlpha.children.map((c) => c.text)).toEqual(['Clip Child']);
   });
 
-  it('computes radial menu layout with right-side mirroring near left edge and separates create vs move', () => {
-    // Near left edge (Root node) -> mirrors to right
-    const leftEdgeMenu = computeRadialMenuLayout({
-      anchorX: 40,
-      anchorY: 300,
-      viewportWidth: 390,
-      viewportHeight: 844,
-      isRoot: true,
-    });
-    expect(leftEdgeMenu.side).toBe('right');
-    expect(leftEdgeMenu.slots.every((s) => s.x >= 28 && s.x <= 390 - 28)).toBe(true);
-    expect(leftEdgeMenu.slots.find((s) => s.id === 'child')?.enabled).toBe(true);
-    expect(leftEdgeMenu.slots.find((s) => s.id === 'above')?.enabled).toBe(false);
-    expect(leftEdgeMenu.slots.find((s) => s.id === 'move')?.enabled).toBe(false);
-
-    // Sufficient space on left -> left semicircle
-    const normalMenu = computeRadialMenuLayout({
-      anchorX: 280,
+  it('computes vertical 2-slot plus-menu layout and hit-tests swipe up/down vs dead-zone', () => {
+    const menu = computePlusMenuLayout({
+      anchorX: 360,
       anchorY: 400,
       viewportWidth: 390,
       viewportHeight: 844,
-      isRoot: false,
     });
-    expect(normalMenu.side).toBe('left');
-    expect(normalMenu.slots.every((s) => s.enabled)).toBe(true);
-    expect(isCreateRadialSlot('above')).toBe(true);
-    expect(isCreateRadialSlot('below')).toBe(true);
-    expect(isCreateRadialSlot('child')).toBe(true);
-    expect(isCreateRadialSlot('move')).toBe(false);
+    expect(menu.centerX).toBeLessThanOrEqual(390 - 60);
+    expect(menu.slots).toHaveLength(2);
+    expect(menu.slots[0].id).toBe('above');
+    expect(menu.slots[1].id).toBe('below');
+    expect(menu.slots[0].y).toBeLessThan(menu.centerY);
+    expect(menu.slots[1].y).toBeGreaterThan(menu.centerY);
+
+    // Dead-zone release -> null (keeps menu open for tap)
+    expect(hitTestPlusMenuSlot(menu, menu.centerX, menu.centerY + 5)).toBeNull();
+    // Swipe up -> above
+    expect(hitTestPlusMenuSlot(menu, menu.centerX, menu.centerY - 40)?.id).toBe('above');
+    // Swipe down -> below
+    expect(hitTestPlusMenuSlot(menu, menu.centerX, menu.centerY + 40)?.id).toBe('below');
   });
 
   it('scopes focus expand/collapse to focused subtree and enforces fit-to-view left padding', () => {

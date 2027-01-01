@@ -235,7 +235,7 @@
     selectedNodeIds = [matchId];
     isMultiSelectMode = false;
     await tick();
-    await canvasRef?.centerOnNode(matchId, 'right');
+    await canvasRef?.centerOnNode(matchId, 'search');
   }
 
   async function openSearch() {
@@ -1120,20 +1120,20 @@
       <button
         type="button"
         class="tool-btn"
-        onclick={() => handleBranchExpandOrCollapse(true)}
-        title="Auswahl (bzw. Fokus) komplett aufklappen"
-        aria-label="Alle aufklappen"
-      >
-        ⊞
-      </button>
-      <button
-        type="button"
-        class="tool-btn"
         onclick={() => handleBranchExpandOrCollapse(false)}
         title="Auswahl (bzw. Fokus) komplett zuklappen"
         aria-label="Alle zuklappen"
       >
         ⊟
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={() => handleBranchExpandOrCollapse(true)}
+        title="Auswahl (bzw. Fokus) komplett aufklappen"
+        aria-label="Alle aufklappen"
+      >
+        ⊞
       </button>
       <button
         type="button"

@@ -750,7 +750,10 @@
     scale = clampScale(cam.scale);
   }
 
-  export async function centerOnNode(nodeId: string, align: 'center' | 'right' = 'center') {
+  export async function centerOnNode(
+    nodeId: string,
+    align: 'center' | 'right' | 'search' = 'center',
+  ) {
     await tick();
     if (!containerEl) return;
     const item = layout.nodes.find((n) => n.node.id === nodeId);
@@ -758,12 +761,28 @@
     const rect = containerEl.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
 
-    const rightPad = 24;
+    const pad = 24;
     const targetX =
-      align === 'right'
-        ? rect.width - rightPad - (item.x + item.width) * scale
+      align === 'right' || align === 'search'
+        ? rect.width - pad - (item.x + item.width) * scale
         : rect.width / 2 - (item.x + item.width / 2) * scale;
-    const targetY = rect.height / 2 - (item.y + item.height / 2) * scale;
+
+    let targetY = rect.height / 2 - (item.y + item.height / 2) * scale;
+    if (align === 'search' && item.parentId) {
+      const parentItem = layout.nodes.find((n) => n.node.id === item.parentId);
+      if (parentItem) {
+        const nodeCy = item.y + item.height / 2;
+        const parentCy = parentItem.y + parentItem.height / 2;
+        if (nodeCy < parentCy - 2) {
+          // Rendered above parent -> align near top edge so parent below stays visible
+          targetY = pad - item.y * scale;
+        } else if (nodeCy > parentCy + 2) {
+          // Rendered below parent -> align near bottom edge so parent above stays visible
+          targetY = rect.height - pad - (item.y + item.height) * scale;
+        }
+      }
+    }
+
     animatePanTo(targetX, targetY);
   }
 

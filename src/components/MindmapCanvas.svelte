@@ -222,7 +222,7 @@
     }
   }
 
-  function restoreTempExpanded(keepTargetAndAncestorsId: string | null) {
+  function pruneTempExpanded(keepTargetAndAncestorsId: string | null) {
     if (tempExpandedIds.size === 0) return;
 
     const keepIds = new Set<string>();
@@ -243,11 +243,16 @@
       collectAncestors(root, keepTargetAndAncestorsId, []);
     }
 
-    for (const id of tempExpandedIds) {
+    for (const id of Array.from(tempExpandedIds)) {
       if (!keepIds.has(id)) {
+        tempExpandedIds.delete(id);
         onTempExpandNode(id, true);
       }
     }
+  }
+
+  function restoreTempExpanded(keepTargetAndAncestorsId: string | null) {
+    pruneTempExpanded(keepTargetAndAncestorsId);
     tempExpandedIds.clear();
   }
 
@@ -327,6 +332,7 @@
       dragState.betweenTarget = between;
       dragState.dropTargetId = null;
       clearHoverExpandTimer();
+      pruneTempExpanded(between.parentId);
       return;
     }
 
@@ -347,6 +353,7 @@
     }
 
     dragState.dropTargetId = foundId;
+    pruneTempExpanded(foundId);
 
     if (foundId) {
       const hoveredNode = findNodeById(root, foundId);

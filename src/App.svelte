@@ -27,9 +27,9 @@
     appendChildrenToNode,
     cloneTree,
     collapseAllNodes,
-    collapseSubtreeRecursive,
     findNodeById,
     toggleNodeCollapsed,
+    toggleSubtreeRecursive,
   } from './lib/tree';
   import type { Mindmap, ParseResult, TreeNode } from './lib/types';
 
@@ -107,9 +107,13 @@
     }
   }
 
-  function handleCollapseSubtree(nodeId: string) {
-    updateActiveRoot((root) => collapseSubtreeRecursive(root, nodeId));
-    void canvasRef?.centerOnNode(nodeId);
+  function handleLongPressNode(nodeId: string) {
+    const existing = activeMap ? findNodeById(activeMap.root, nodeId) : null;
+    const isCollapsing = Boolean(existing && !existing.collapsed && existing.children.length > 0);
+    updateActiveRoot((root) => toggleSubtreeRecursive(root, nodeId));
+    if (isCollapsing) {
+      void canvasRef?.centerOnNode(nodeId);
+    }
   }
 
   function sanitizeFilename(name: string): string {
@@ -438,7 +442,7 @@
           bind:this={canvasRef}
           root={activeMap.root}
           onToggleNode={handleToggleNode}
-          onCollapseSubtree={handleCollapseSubtree}
+          onLongPressNode={handleLongPressNode}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
         />
       {/key}

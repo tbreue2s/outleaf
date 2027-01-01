@@ -73,6 +73,21 @@ export function toggleNodeCollapsed(root: TreeNode, nodeId: string): TreeNode {
 }
 
 /**
+ * Long-press behavior:
+ * - If target node is collapsed (and has children): recursively expands all levels (`collapsed = false`).
+ * - If target node is open: recursively collapses all levels (`collapsed = true`), discarding inner state.
+ */
+export function toggleSubtreeRecursive(root: TreeNode, nodeId: string): TreeNode {
+  const target = findNodeById(root, nodeId);
+  if (!target || target.children.length === 0) {
+    return root;
+  }
+  return target.collapsed
+    ? expandSubtreeRecursive(root, nodeId)
+    : collapseSubtreeRecursive(root, nodeId);
+}
+
+/**
  * Recursively collapses the target node and all of its descendants (`collapsed = true`),
  * discarding any previous open/collapsed state inside that branch.
  */

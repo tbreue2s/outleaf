@@ -6,11 +6,11 @@
   interface Props {
     root: TreeNode;
     onToggleNode: (nodeId: string) => void;
-    onCollapseSubtree: (nodeId: string) => void;
+    onLongPressNode: (nodeId: string) => void;
     onOpenNodeMenu: (node: TreeNode) => void;
   }
 
-  let { root, onToggleNode, onCollapseSubtree, onOpenNodeMenu }: Props = $props();
+  let { root, onToggleNode, onLongPressNode, onOpenNodeMenu }: Props = $props();
 
   const MIN_SCALE = 0.25;
   const MAX_SCALE = 2.5;
@@ -135,7 +135,7 @@
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
-            onCollapseSubtree(nodeId);
+            onLongPressNode(nodeId);
           }
         }, LONG_PRESS_MS);
       }
@@ -372,7 +372,7 @@
   </div>
 
   <div class="gesture-hint">
-    Tippen: Auf/Zu · Gedrückt halten: Ast komplett zu · 2 Finger: Zoom
+    Tippen: Auf/Zu · Gedrückt halten: Ast komplett Auf/Zu · 2 Finger: Zoom
   </div>
 </div>
 

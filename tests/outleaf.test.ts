@@ -12,6 +12,7 @@ import {
   expandSubtreeRecursive,
   getNodeDepth,
   toggleNodeCollapsed,
+  toggleSubtreeRecursive,
 } from '../src/lib/tree';
 import type { TreeNode } from '../src/lib/types';
 
@@ -280,6 +281,21 @@ describe('Collapse / Expand State & Preservation', () => {
     // Re-opening Branch A with short tap shows its children collapsed (state was not remembered)
     root = toggleNodeCollapsed(root, branchAId);
     expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(true);
+    expect(root.children[0].children[1].collapsed).toBe(true);
+
+    // Long-press toggleSubtreeRecursive: collapsed -> expands all levels; open -> collapses all levels
+    root = collapseAllNodes(root);
+    root = toggleNodeCollapsed(root, root.id); // open root, Branch A is collapsed
+    root = toggleSubtreeRecursive(root, branchAId);
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[0].children[0].collapsed).toBe(false);
+    expect(root.children[0].children[1].collapsed).toBe(false);
+    expect(root.children[0].children[1].children[0].collapsed).toBe(false);
+
+    root = toggleSubtreeRecursive(root, branchAId);
+    expect(root.children[0].collapsed).toBe(true);
     expect(root.children[0].children[0].collapsed).toBe(true);
     expect(root.children[0].children[1].collapsed).toBe(true);
   });

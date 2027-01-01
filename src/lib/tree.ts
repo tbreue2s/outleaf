@@ -165,3 +165,44 @@ export function appendChildrenToNode(
   });
   return changed ? { ...root, children } : root;
 }
+
+/**
+ * Deletes a non-root node and all of its descendants from the tree.
+ * Returns the updated root and the parent node's id (or null if not found / root).
+ */
+export function deleteNodeById(
+  root: TreeNode,
+  nodeId: string,
+): { root: TreeNode; parentId: string | null } {
+  if (root.id === nodeId) {
+    return { root, parentId: null };
+  }
+
+  let deletedParentId: string | null = null;
+
+  function visit(node: TreeNode): TreeNode {
+    if (deletedParentId !== null) {
+      return node;
+    }
+    const idx = node.children.findIndex((c) => c.id === nodeId);
+    if (idx !== -1) {
+      deletedParentId = node.id;
+      return {
+        ...node,
+        children: node.children.filter((c) => c.id !== nodeId),
+      };
+    }
+    let changed = false;
+    const nextChildren = node.children.map((child) => {
+      const updated = visit(child);
+      if (updated !== child) {
+        changed = true;
+      }
+      return updated;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+  }
+
+  const nextRoot = visit(root);
+  return { root: nextRoot, parentId: deletedParentId };
+}

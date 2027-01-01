@@ -9,6 +9,7 @@ import {
   appendChildrenToNode,
   collapseAllNodes,
   collapseSubtreeRecursive,
+  deleteNodeById,
   expandSubtreeRecursive,
   getNodeDepth,
   toggleNodeCollapsed,
@@ -298,5 +299,21 @@ describe('Collapse / Expand State & Preservation', () => {
     expect(root.children[0].collapsed).toBe(true);
     expect(root.children[0].children[0].collapsed).toBe(true);
     expect(root.children[0].children[1].collapsed).toBe(true);
+  });
+
+  it('deletes a non-root node and all its descendants while protecting root', () => {
+    const parsed = parseMarkdown(`Root
+- Branch A
+  - Leaf A1
+- Branch B`);
+    const branchAId = parsed.root.children[0].id;
+    const resRoot = deleteNodeById(parsed.root, parsed.root.id);
+    expect(resRoot.parentId).toBeNull();
+    expect(resRoot.root.children).toHaveLength(2);
+
+    const res = deleteNodeById(parsed.root, branchAId);
+    expect(res.parentId).toBe(parsed.root.id);
+    expect(res.root.children).toHaveLength(1);
+    expect(res.root.children[0].text).toBe('Branch B');
   });
 });

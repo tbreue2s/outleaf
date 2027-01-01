@@ -6,7 +6,7 @@
   import NewMapModal from './components/NewMapModal.svelte';
   import SaveFileModal from './components/SaveFileModal.svelte';
   import SubtreeImportModal from './components/SubtreeImportModal.svelte';
-  import { copyTextToClipboard } from './lib/clipboard';
+  import { copyTextToClipboard, readTextFromClipboard } from './lib/clipboard';
   import {
     canRemoveFileHandle,
     pickOpenFileHandle,
@@ -16,7 +16,12 @@
     writeToFileHandle,
     type FileHandleLike,
   } from './lib/fileAccess';
-  import { exportSubtreeAsMarkdown, parseMarkdown } from './lib/parser';
+  import {
+    exportSubtreeAsMarkdown,
+    inspectSubtreePaste,
+    parseMarkdown,
+    resolveSubtreeImport,
+  } from './lib/parser';
   import {
     createMapId,
     createSampleMindmap,
@@ -26,7 +31,7 @@
   import {
     appendChildrenToNode,
     cloneTree,
-    collapseAllNodes,
+    deleteNodeById,
     findNodeById,
     toggleNodeCollapsed,
     toggleSubtreeRecursive,
@@ -42,32 +47,57 @@
   let fileInputRef: HTMLInputElement | undefined = $state();
   let showNewMapModal = $state(false);
   let showMapManager = $state(false);
-  let showFileMenu = $state(false);
   let showSaveModal = $state(false);
   let deleteTargetMap: Mindmap | null = $state(null);
   let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
 
+  let selectedNodeId: string | null = $state(
+    initial.maps.find((m) => m.id === initial.activeMapId)?.root.id ??
+      initial.maps[0]?.root.id ??
+      null,
+  );
+  let internalClipboardText = $state('');
+
   const fileHandles = new Map<string, FileHandleLike>();
 
-  type UndoAction =
-    | { kind: 'import'; mapId: string; root: TreeNode }
+  type UndoEntry =
+    | {
+        kind: 'tree';
+        label: string;
+        mapId: string;
+        root: TreeNode;
+        selectedNodeId: string | null;
+      }
     | {
         kind: 'delete-map';
+        label: string;
         map: Mindmap;
         index: number;
         prevActiveMapId: string | null;
+        prevSelectedNodeId: string | null;
         deletedFileHandle?: FileHandleLike;
         deletedFileContent?: string;
       };
 
-  let toastState: {
-    message: string;
-    undoAction: UndoAction | null;
-  } | null = $state(null);
+  let undoStack: UndoEntry[] = $state([]);
+  let toastMessage: string | null = $state(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeMap = $derived(maps.find((m) => m.id === activeMapId) ?? maps[0] ?? null);
+
+  const selectedNode = $derived.by(() => {
+    if (!activeMap) return null;
+    if (selectedNodeId) {
+      const found = findNodeById(activeMap.root, selectedNodeId);
+      if (found) return found;
+    }
+    return activeMap.root;
+  });
+
+  const canModifySelectedBranch = $derived(
+    Boolean(activeMap && selectedNode && selectedNode.id !== activeMap.root.id),
+  );
 
   function persist() {
     savePersistedState({
@@ -76,31 +106,46 @@
     });
   }
 
-  function showToast(message: string, undoAction: UndoAction | null = null) {
+  function showToast(message: string) {
     if (toastTimer) {
       clearTimeout(toastTimer);
     }
-    toastState = { message, undoAction };
+    toastMessage = message;
     toastTimer = setTimeout(() => {
-      toastState = null;
+      toastMessage = null;
       toastTimer = null;
-    }, undoAction ? 8000 : 3000);
+    }, 3000);
+  }
+
+  function pushTreeUndo(label: string) {
+    if (!activeMap) return;
+    undoStack = [
+      ...undoStack.slice(-29),
+      {
+        kind: 'tree',
+        label,
+        mapId: activeMap.id,
+        root: cloneTree(activeMap.root),
+        selectedNodeId: selectedNode?.id ?? activeMap.root.id,
+      },
+    ];
   }
 
   function updateActiveRoot(updater: (root: TreeNode) => TreeNode) {
     if (!activeMap) return;
     const nextRoot = updater(activeMap.root);
     maps = maps.map((m) =>
-      m.id === activeMap.id
-        ? { ...m, root: nextRoot, updatedAt: Date.now() }
-        : m,
+      m.id === activeMap.id ? { ...m, root: nextRoot, updatedAt: Date.now() } : m,
     );
     persist();
   }
 
   function handleToggleNode(nodeId: string) {
-    const existing = activeMap ? findNodeById(activeMap.root, nodeId) : null;
-    const isCollapsing = Boolean(existing && !existing.collapsed && existing.children.length > 0);
+    if (!activeMap) return;
+    const existing = findNodeById(activeMap.root, nodeId);
+    if (!existing || existing.children.length === 0) return;
+    const isCollapsing = !existing.collapsed;
+    pushTreeUndo(isCollapsing ? 'Zuklappen' : 'Aufklappen');
     updateActiveRoot((root) => toggleNodeCollapsed(root, nodeId));
     if (isCollapsing) {
       void canvasRef?.centerOnNode(nodeId);
@@ -108,12 +153,215 @@
   }
 
   function handleLongPressNode(nodeId: string) {
-    const existing = activeMap ? findNodeById(activeMap.root, nodeId) : null;
-    const isCollapsing = Boolean(existing && !existing.collapsed && existing.children.length > 0);
+    if (!activeMap) return;
+    const existing = findNodeById(activeMap.root, nodeId);
+    if (!existing || existing.children.length === 0) return;
+    const isCollapsing = !existing.collapsed;
+    pushTreeUndo(isCollapsing ? 'Ast zuklappen' : 'Ast aufklappen');
     updateActiveRoot((root) => toggleSubtreeRecursive(root, nodeId));
     if (isCollapsing) {
       void canvasRef?.centerOnNode(nodeId);
     }
+  }
+
+  function handleDeleteSelectedNode() {
+    if (!activeMap || !selectedNode || selectedNode.id === activeMap.root.id) return;
+    const target = selectedNode;
+    pushTreeUndo(`„${target.text}“ löschen`);
+    const { root: nextRoot, parentId } = deleteNodeById(activeMap.root, target.id);
+    updateActiveRoot(() => nextRoot);
+    selectedNodeId = parentId ?? activeMap.root.id;
+    showToast(`„${target.text}“ gelöscht`);
+  }
+
+  async function handleCutSelectedNode() {
+    if (!activeMap || !selectedNode || selectedNode.id === activeMap.root.id) return;
+    const target = selectedNode;
+    const md = exportSubtreeAsMarkdown(target);
+    internalClipboardText = md;
+    await copyTextToClipboard(md);
+
+    pushTreeUndo(`„${target.text}“ ausschneiden`);
+    const { root: nextRoot, parentId } = deleteNodeById(activeMap.root, target.id);
+    updateActiveRoot(() => nextRoot);
+    selectedNodeId = parentId ?? activeMap.root.id;
+    showToast(`„${target.text}“ ausgeschnitten`);
+  }
+
+  async function handlePasteUnderSelectedNode() {
+    if (!activeMap) return;
+    const target = selectedNode ?? activeMap.root;
+
+    const systemText = await readTextFromClipboard();
+    const rawText =
+      systemText && systemText.trim().length > 0 ? systemText : internalClipboardText;
+
+    if (!rawText || !rawText.trim()) {
+      showToast('Zwischenablage ist leer oder nicht lesbar');
+      return;
+    }
+
+    try {
+      const inspection = inspectSubtreePaste(rawText);
+      const newNodes =
+        inspection.kind === 'heading-with-bullets'
+          ? resolveSubtreeImport(inspection, 'wrap-heading')
+          : resolveSubtreeImport(inspection);
+
+      if (newNodes.length === 0) {
+        showToast('Keine gültigen Knoten in der Zwischenablage');
+        return;
+      }
+
+      pushTreeUndo(`Unter „${target.text}“ einfügen`);
+      updateActiveRoot((root) => appendChildrenToNode(root, target.id, newNodes));
+      selectedNodeId = target.id;
+      showToast(`${newNodes.length} Knoten eingefügt`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Einfügen fehlgeschlagen');
+    }
+  }
+
+  async function handleUndo() {
+    const entry = undoStack[undoStack.length - 1];
+    if (!entry) return;
+    undoStack = undoStack.slice(0, -1);
+
+    if (entry.kind === 'tree') {
+      maps = maps.map((m) =>
+        m.id === entry.mapId ? { ...m, root: entry.root, updatedAt: Date.now() } : m,
+      );
+      activeMapId = entry.mapId;
+      selectedNodeId = entry.selectedNodeId;
+      persist();
+      showToast(`Rückgängig: ${entry.label}`);
+      return;
+    }
+
+    const restored = [...maps];
+    const insertAt = Math.min(entry.index, restored.length);
+    restored.splice(insertAt, 0, entry.map);
+    maps = restored;
+    activeMapId = entry.prevActiveMapId ?? entry.map.id;
+    selectedNodeId = entry.prevSelectedNodeId ?? entry.map.root.id;
+    persist();
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+
+    if (entry.deletedFileHandle && entry.deletedFileContent !== undefined) {
+      try {
+        await writeToFileHandle(entry.deletedFileHandle, entry.deletedFileContent);
+        fileHandles.set(entry.map.id, entry.deletedFileHandle);
+        showToast('Mindmap & Datei wiederhergestellt');
+        return;
+      } catch {
+        showToast('Mindmap wiederhergestellt (Datei bitte erneut speichern)');
+        return;
+      }
+    }
+
+    showToast('Mindmap wiederhergestellt');
+  }
+
+  function handleCreateMap(result: ParseResult, linkedHandle?: FileHandleLike): Mindmap {
+    const now = Date.now();
+    const newMap: Mindmap = {
+      id: createMapId(),
+      title: result.root.text,
+      root: result.root,
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (linkedHandle) {
+      fileHandles.set(newMap.id, linkedHandle);
+    }
+    maps = [newMap, ...maps];
+    activeMapId = newMap.id;
+    selectedNodeId = newMap.root.id;
+    persist();
+    showNewMapModal = false;
+    showToast(`Mindmap „${newMap.title}“ angelegt`);
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+    return newMap;
+  }
+
+  function handleSelectMap(id: string) {
+    activeMapId = id;
+    const found = maps.find((m) => m.id === id);
+    selectedNodeId = found?.root.id ?? null;
+    persist();
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+  }
+
+  function handleRenameMap(id: string, newTitle: string) {
+    maps = maps.map((m) =>
+      m.id === id
+        ? {
+            ...m,
+            title: newTitle,
+            root: { ...m.root, text: newTitle },
+            updatedAt: Date.now(),
+          }
+        : m,
+    );
+    persist();
+  }
+
+  async function handleConfirmDeleteMap(deleteFromFilesystem: boolean) {
+    const target = deleteTargetMap;
+    if (!target) return;
+    deleteTargetMap = null;
+
+    const index = maps.findIndex((m) => m.id === target.id);
+    const prevActiveMapId = activeMapId;
+    const prevSelectedNodeId = selectedNodeId;
+    const handle = fileHandles.get(target.id);
+    let deletedFileContent: string | undefined;
+    let fileDeleted = false;
+
+    if (deleteFromFilesystem && handle && typeof handle.remove === 'function') {
+      try {
+        deletedFileContent = exportSubtreeAsMarkdown(target.root);
+        await handle.remove();
+        fileDeleted = true;
+      } catch {
+        showToast('Datei konnte nicht vom Dateisystem gelöscht werden');
+      }
+    }
+
+    undoStack = [
+      ...undoStack.slice(-29),
+      {
+        kind: 'delete-map',
+        label: `Mindmap „${target.title}“ löschen`,
+        map: target,
+        index: Math.max(0, index),
+        prevActiveMapId,
+        prevSelectedNodeId,
+        deletedFileHandle: fileDeleted ? handle : undefined,
+        deletedFileContent: fileDeleted ? deletedFileContent : undefined,
+      },
+    ];
+
+    const remaining = maps.filter((m) => m.id !== target.id);
+    if (remaining.length === 0) {
+      const sample = createSampleMindmap();
+      maps = [sample];
+      activeMapId = sample.id;
+      selectedNodeId = sample.root.id;
+    } else {
+      maps = remaining;
+      if (activeMapId === target.id) {
+        activeMapId = remaining[0].id;
+        selectedNodeId = remaining[0].root.id;
+      }
+    }
+    persist();
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+    showToast(
+      fileDeleted
+        ? `„${target.title}“ & Datei gelöscht`
+        : `„${target.title}“ aus App gelöscht`,
+    );
   }
 
   function sanitizeFilename(name: string): string {
@@ -138,7 +386,6 @@
 
   async function handleSaveLocalFile() {
     if (!activeMap) return;
-    showFileMenu = false;
     const content = exportSubtreeAsMarkdown(activeMap.root);
     const suggestedName = sanitizeFilename(activeMap.title);
 
@@ -170,7 +417,6 @@
   }
 
   async function handleOpenLocalFileClick() {
-    showFileMenu = false;
     if (supportsOpenPicker()) {
       try {
         const handle = await pickOpenFileHandle();
@@ -209,164 +455,22 @@
     }
   }
 
-  function handleCollapseAll() {
-    updateActiveRoot((root) => collapseAllNodes(root));
-    void canvasRef?.fitToView();
-  }
-
-  function handleCreateMap(result: ParseResult, linkedHandle?: FileHandleLike): Mindmap {
-    const now = Date.now();
-    const newMap: Mindmap = {
-      id: createMapId(),
-      title: result.root.text,
-      root: result.root,
-      createdAt: now,
-      updatedAt: now,
-    };
-    if (linkedHandle) {
-      fileHandles.set(newMap.id, linkedHandle);
-    }
-    maps = [newMap, ...maps];
-    activeMapId = newMap.id;
-    persist();
-    showNewMapModal = false;
-    showToast(`Mindmap „${newMap.title}“ angelegt`);
-    requestAnimationFrame(() => void canvasRef?.fitToView());
-    return newMap;
-  }
-
-  function handleSelectMap(id: string) {
-    activeMapId = id;
-    persist();
-    requestAnimationFrame(() => void canvasRef?.fitToView());
-  }
-
-  function handleRenameMap(id: string, newTitle: string) {
-    maps = maps.map((m) =>
-      m.id === id
-        ? {
-            ...m,
-            title: newTitle,
-            root: { ...m.root, text: newTitle },
-            updatedAt: Date.now(),
-          }
-        : m,
-    );
-    persist();
-  }
-
-  async function handleConfirmDeleteMap(deleteFromFilesystem: boolean) {
-    const target = deleteTargetMap;
-    if (!target) return;
-    deleteTargetMap = null;
-
-    const index = maps.findIndex((m) => m.id === target.id);
-    const prevActiveMapId = activeMapId;
-    const handle = fileHandles.get(target.id);
-    let deletedFileContent: string | undefined;
-    let fileDeleted = false;
-
-    if (deleteFromFilesystem && handle && typeof handle.remove === 'function') {
-      try {
-        deletedFileContent = exportSubtreeAsMarkdown(target.root);
-        await handle.remove();
-        fileDeleted = true;
-      } catch {
-        showToast('Datei konnte nicht vom Dateisystem gelöscht werden');
-      }
-    }
-
-    const remaining = maps.filter((m) => m.id !== target.id);
-    if (remaining.length === 0) {
-      const sample = createSampleMindmap();
-      maps = [sample];
-      activeMapId = sample.id;
-    } else {
-      maps = remaining;
-      if (activeMapId === target.id) {
-        activeMapId = remaining[0].id;
-      }
-    }
-    persist();
-    requestAnimationFrame(() => void canvasRef?.fitToView());
-
-    showToast(
-      fileDeleted
-        ? `„${target.title}“ & Datei gelöscht`
-        : `„${target.title}“ aus App gelöscht`,
-      {
-        kind: 'delete-map',
-        map: target,
-        index: Math.max(0, index),
-        prevActiveMapId,
-        deletedFileHandle: fileDeleted ? handle : undefined,
-        deletedFileContent: fileDeleted ? deletedFileContent : undefined,
-      },
-    );
-  }
-
   async function handleCopyNodeMarkdown(node: TreeNode) {
     const md = exportSubtreeAsMarkdown(node);
+    internalClipboardText = md;
     const ok = await copyTextToClipboard(md);
     activeMenuNode = null;
-    if (ok) {
-      showToast('In Zwischenablage kopiert');
-    } else {
-      showToast('Kopieren fehlgeschlagen');
-    }
+    showToast(ok ? 'In Zwischenablage kopiert' : 'Kopieren fehlgeschlagen');
   }
 
   function handleImportSubtree(newNodes: TreeNode[]) {
     if (!activeMap || !importTargetNode) return;
-    const snapshotRoot = cloneTree(activeMap.root);
-    const mapId = activeMap.id;
     const targetId = importTargetNode.id;
-
+    pushTreeUndo(`Unter „${importTargetNode.text}“ einfügen`);
     updateActiveRoot((root) => appendChildrenToNode(root, targetId, newNodes));
+    selectedNodeId = targetId;
     importTargetNode = null;
-    showToast(`${newNodes.length} Unterknoten angehängt`, {
-      kind: 'import',
-      mapId,
-      root: snapshotRoot,
-    });
-  }
-
-  async function handleUndo() {
-    const action = toastState?.undoAction;
-    if (!action) return;
-    toastState = null;
-
-    if (action.kind === 'import') {
-      maps = maps.map((m) =>
-        m.id === action.mapId ? { ...m, root: action.root, updatedAt: Date.now() } : m,
-      );
-      persist();
-      showToast('Import rückgängig gemacht');
-      return;
-    }
-
-    // Restore deleted map
-    const restored = [...maps];
-    const insertAt = Math.min(action.index, restored.length);
-    restored.splice(insertAt, 0, action.map);
-    maps = restored;
-    activeMapId = action.prevActiveMapId ?? action.map.id;
-    persist();
-    requestAnimationFrame(() => void canvasRef?.fitToView());
-
-    if (action.deletedFileHandle && action.deletedFileContent !== undefined) {
-      try {
-        await writeToFileHandle(action.deletedFileHandle, action.deletedFileContent);
-        fileHandles.set(action.map.id, action.deletedFileHandle);
-        showToast('Mindmap & Datei wiederhergestellt');
-        return;
-      } catch {
-        showToast('Mindmap wiederhergestellt (Datei bitte erneut speichern)');
-        return;
-      }
-    }
-
-    showToast('Mindmap wiederhergestellt');
+    showToast(`${newNodes.length} Unterknoten angehängt`);
   }
 
   onMount(() => {
@@ -380,7 +484,7 @@
       type="button"
       class="map-switcher-btn"
       onclick={() => (showMapManager = true)}
-      aria-label="Mindmap wechseln oder verwalten"
+      aria-label="Mindmaps, Speichern und Öffnen"
     >
       <span class="app-dot" aria-hidden="true"></span>
       <span class="map-switcher-title">{activeMap?.title ?? 'Outleaf'}</span>
@@ -399,30 +503,42 @@
       </button>
       <button
         type="button"
-        class="tool-btn"
-        onclick={handleCollapseAll}
-        title="Alle einklappen"
-        aria-label="Alle einklappen"
+        class="tool-btn danger"
+        disabled={!canModifySelectedBranch}
+        onclick={handleDeleteSelectedNode}
+        title="Markierten Knoten & Unterknoten löschen"
+        aria-label="Knoten löschen"
       >
-        ⊟
+        🗑
       </button>
       <button
         type="button"
         class="tool-btn"
-        onclick={() => (showFileMenu = true)}
-        title="Datei speichern oder öffnen"
-        aria-label="Datei speichern oder öffnen"
+        disabled={!canModifySelectedBranch}
+        onclick={handleCutSelectedNode}
+        title="Markierten Knoten & Unterknoten ausschneiden"
+        aria-label="Knoten ausschneiden"
       >
-        💾
+        ✂
       </button>
       <button
         type="button"
-        class="tool-btn primary"
-        onclick={() => (showNewMapModal = true)}
-        title="Neue Mindmap aus Markdown"
-        aria-label="Neue Mindmap"
+        class="tool-btn"
+        onclick={handlePasteUnderSelectedNode}
+        title="Aus Zwischenablage unter markiertem Knoten einfügen"
+        aria-label="Einfügen"
       >
-        + Neu
+        📋
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
+        disabled={undoStack.length === 0}
+        onclick={handleUndo}
+        title="Letzte Aktion rückgängig machen"
+        aria-label="Rückgängig"
+      >
+        ↩
       </button>
     </div>
   </header>
@@ -441,6 +557,8 @@
         <MindmapCanvas
           bind:this={canvasRef}
           root={activeMap.root}
+          selectedNodeId={selectedNode?.id ?? null}
+          onSelectNode={(id) => (selectedNodeId = id)}
           onToggleNode={handleToggleNode}
           onLongPressNode={handleLongPressNode}
           onOpenNodeMenu={(node) => (activeMenuNode = node)}
@@ -500,54 +618,6 @@
     </div>
   {/if}
 
-  {#if showFileMenu}
-    <div
-      class="modal-backdrop"
-      role="presentation"
-      onclick={() => (showFileMenu = false)}
-    >
-      <div
-        class="modal-card action-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="file-sheet-title"
-        tabindex="-1"
-        onclick={(e) => e.stopPropagation()}
-        onkeydown={(e) => e.key === 'Escape' && (showFileMenu = false)}
-      >
-        <div class="modal-header">
-          <h2 id="file-sheet-title">Datei</h2>
-          <button
-            type="button"
-            class="icon-close-btn"
-            aria-label="Schließen"
-            onclick={() => (showFileMenu = false)}
-          >
-            ✕
-          </button>
-        </div>
-        <div class="modal-body">
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={handleSaveLocalFile}
-          >
-            <span>Lokal speichern (.md)</span>
-            <span class="sheet-sub">Aktuelle Mindmap als Markdown-Datei sichern</span>
-          </button>
-          <button
-            type="button"
-            class="sheet-action-btn"
-            onclick={handleOpenLocalFileClick}
-          >
-            <span>Lokale Datei öffnen</span>
-            <span class="sheet-sub">Markdown-Datei (.md / .txt) laden</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  {/if}
-
   {#if showSaveModal && activeMap}
     <SaveFileModal
       defaultFilename={sanitizeFilename(activeMap.title)}
@@ -580,6 +650,8 @@
       onRename={handleRenameMap}
       onRequestDelete={(map) => (deleteTargetMap = map)}
       onOpenNew={() => (showNewMapModal = true)}
+      onSaveLocal={handleSaveLocalFile}
+      onOpenLocal={handleOpenLocalFileClick}
     />
   {/if}
 
@@ -593,14 +665,9 @@
     />
   {/if}
 
-  {#if toastState}
+  {#if toastMessage}
     <div class="toast" role="status" aria-live="polite">
-      <span>{toastState.message}</span>
-      {#if toastState.undoAction}
-        <button type="button" class="toast-undo-btn" onclick={handleUndo}>
-          Rückgängig
-        </button>
-      {/if}
+      <span>{toastMessage}</span>
     </div>
   {/if}
 </div>
@@ -621,33 +688,33 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 6px;
+    padding: 6px 8px;
     background: #ffffff;
     border-bottom: 1px solid #e2e8f0;
   }
 
   .map-switcher-btn {
     flex: 1;
-    min-width: 0;
+    min-width: 72px;
     min-height: 48px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
+    gap: 6px;
+    padding: 6px 10px;
     border: 1.5px solid #e2e8f0;
     border-radius: 12px;
     background: #f8fafc;
     color: #0f172a;
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 700;
     cursor: pointer;
     touch-action: manipulation;
   }
 
   .app-dot {
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
     border-radius: 999px;
     background: #0f766e;
     flex-shrink: 0;
@@ -662,20 +729,20 @@
   .chevron {
     margin-left: auto;
     color: #64748b;
-    font-size: 13px;
+    font-size: 12px;
   }
 
   .toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-shrink: 0;
   }
 
   .tool-btn {
-    min-width: 48px;
+    min-width: 44px;
     min-height: 48px;
-    padding: 0 12px;
+    padding: 0 8px;
     border: 1.5px solid #e2e8f0;
     border-radius: 12px;
     background: #ffffff;
@@ -686,12 +753,13 @@
     touch-action: manipulation;
   }
 
-  .tool-btn.primary {
-    background: #0f766e;
-    border-color: #0f766e;
-    color: #ffffff;
-    font-size: 14px;
-    padding: 0 14px;
+  .tool-btn.danger:not(:disabled) {
+    color: #dc2626;
+  }
+
+  .tool-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
   }
 
   .main-area {
@@ -758,25 +826,12 @@
     align-items: center;
     gap: 12px;
     max-width: calc(100vw - 24px);
-    padding: 8px 14px;
+    padding: 10px 16px;
     border-radius: 14px;
     background: #0f172a;
     color: #ffffff;
     font-size: 14px;
     font-weight: 500;
     box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
-  }
-
-  .toast-undo-btn {
-    min-height: 40px;
-    padding: 6px 12px;
-    border: none;
-    border-radius: 10px;
-    background: #14b8a6;
-    color: #042f2e;
-    font-size: 13px;
-    font-weight: 700;
-    cursor: pointer;
-    touch-action: manipulation;
   }
 </style>

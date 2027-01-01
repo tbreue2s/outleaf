@@ -10,10 +10,21 @@
     onRename: (id: string, newTitle: string) => void;
     onRequestDelete: (map: Mindmap) => void;
     onOpenNew: () => void;
+    onSaveLocal: () => void;
+    onOpenLocal: () => void;
   }
 
-  let { maps, activeMapId, onClose, onSelect, onRename, onRequestDelete, onOpenNew }: Props =
-    $props();
+  let {
+    maps,
+    activeMapId,
+    onClose,
+    onSelect,
+    onRename,
+    onRequestDelete,
+    onOpenNew,
+    onSaveLocal,
+    onOpenLocal,
+  }: Props = $props();
 
   let editingId: string | null = $state(null);
   let editTitle = $state('');
@@ -50,16 +61,40 @@
     </div>
 
     <div class="modal-body">
-      <button
-        type="button"
-        class="btn-primary"
-        onclick={() => {
-          onClose();
-          onOpenNew();
-        }}
-      >
-        + Neue Mindmap aus Markdown
-      </button>
+      <div class="manager-top-actions">
+        <button
+          type="button"
+          class="btn-primary"
+          onclick={() => {
+            onClose();
+            onOpenNew();
+          }}
+        >
+          + Neue Mindmap
+        </button>
+        <div class="file-action-row">
+          <button
+            type="button"
+            class="btn-secondary file-btn"
+            onclick={() => {
+              onClose();
+              onSaveLocal();
+            }}
+          >
+            💾 Lokal speichern (.md)
+          </button>
+          <button
+            type="button"
+            class="btn-secondary file-btn"
+            onclick={() => {
+              onClose();
+              onOpenLocal();
+            }}
+          >
+            📂 Datei öffnen
+          </button>
+        </div>
+      </div>
 
       <div class="map-list">
         {#each maps as map (map.id)}
@@ -126,6 +161,23 @@
 </div>
 
 <style>
+  .manager-top-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .file-action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .file-btn {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+
   .map-list {
     display: flex;
     flex-direction: column;

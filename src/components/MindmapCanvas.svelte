@@ -5,12 +5,21 @@
 
   interface Props {
     root: TreeNode;
+    selectedNodeId: string | null;
+    onSelectNode: (nodeId: string) => void;
     onToggleNode: (nodeId: string) => void;
     onLongPressNode: (nodeId: string) => void;
     onOpenNodeMenu: (node: TreeNode) => void;
   }
 
-  let { root, onToggleNode, onLongPressNode, onOpenNodeMenu }: Props = $props();
+  let {
+    root,
+    selectedNodeId,
+    onSelectNode,
+    onToggleNode,
+    onLongPressNode,
+    onOpenNodeMenu,
+  }: Props = $props();
 
   const MIN_SCALE = 0.25;
   const MAX_SCALE = 2.5;
@@ -135,6 +144,7 @@
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
+            onSelectNode(nodeId);
             onLongPressNode(nodeId);
           }
         }, LONG_PRESS_MS);
@@ -217,6 +227,7 @@
         !pressState.longPressTriggered &&
         activePointers.size === 0
       ) {
+        onSelectNode(pressState.nodeId);
         onToggleNode(pressState.nodeId);
       }
       pressState = null;
@@ -339,6 +350,7 @@
           'mindmap-node',
           `depth-${Math.min(item.depth, 4)}`,
           item.depth === 0 && 'is-root',
+          item.node.id === selectedNodeId && 'is-selected',
           item.node.children.length > 0 && 'has-children',
         ]}
         style="transform: translate3d({item.x}px, {item.y}px, 0); --accent: {item.color};"
@@ -361,6 +373,7 @@
           aria-label="Aktionen für {item.node.text}"
           onclick={(e) => {
             e.stopPropagation();
+            onSelectNode(item.node.id);
             onOpenNodeMenu(item.node);
           }}
           onpointerdown={(e) => e.stopPropagation()}
@@ -492,6 +505,12 @@
 
   .mindmap-node:active {
     box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+  }
+
+  .mindmap-node.is-selected {
+    box-shadow:
+      0 0 0 3px rgba(15, 118, 110, 0.32),
+      0 4px 14px rgba(15, 23, 42, 0.12);
   }
 
   .node-content {

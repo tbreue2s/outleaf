@@ -85,6 +85,7 @@
   let lastPinchMid: { x: number; y: number } | null = null;
 
   let tapTracker: { nodeId: string; count: number; lastTime: number } | null = null;
+  let emptyTapTracker: { lastTime: number; x: number; y: number } | null = null;
 
   let pressState: {
     pointerId: number;
@@ -298,6 +299,7 @@
       clearLongPressTimer();
       clearHoverExpandTimer();
       stopEdgeScroll();
+      emptyTapTracker = null;
       if (dragState) {
         restoreTempExpanded(null);
         dragState = null;
@@ -478,6 +480,7 @@
         activePointers.size === 0
       ) {
         if (pressState.nodeId) {
+          emptyTapTracker = null;
           if (isMultiSelectMode) {
             tapTracker = null;
             onShortTapNode(pressState.nodeId);
@@ -504,26 +507,41 @@
         } else {
           tapTracker = null;
           onClearSelection();
+          const now = performance.now();
+          if (
+            emptyTapTracker &&
+            now - emptyTapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS &&
+            Math.hypot(e.clientX - emptyTapTracker.x, e.clientY - emptyTapTracker.y) <= 32
+          ) {
+            emptyTapTracker = null;
+            zoomAtPoint(e.clientX, e.clientY, 1.35);
+          } else {
+            emptyTapTracker = { lastTime: now, x: e.clientX, y: e.clientY };
+          }
         }
       }
       pressState = null;
     }
   }
 
-  function handleWheel(e: WheelEvent) {
-    e.preventDefault();
+  function zoomAtPoint(clientX: number, clientY: number, factor: number) {
     if (!containerEl) return;
     const rect = containerEl.getBoundingClientRect();
-    const pointerX = e.clientX - rect.left;
-    const pointerY = e.clientY - rect.top;
+    const pointerX = clientX - rect.left;
+    const pointerY = clientY - rect.top;
 
-    const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
-    const nextScale = clampScale(scale * zoomFactor);
+    const nextScale = clampScale(scale * factor);
     const ratio = nextScale / scale;
 
     panX = pointerX - (pointerX - panX) * ratio;
     panY = pointerY - (pointerY - panY) * ratio;
     scale = nextScale;
+  }
+
+  function handleWheel(e: WheelEvent) {
+    e.preventDefault();
+    const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
+    zoomAtPoint(e.clientX, e.clientY, zoomFactor);
   }
 
   export async function fitToView() {

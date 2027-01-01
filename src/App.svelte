@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import DeleteMapModal from './components/DeleteMapModal.svelte';
   import MapManagerModal from './components/MapManagerModal.svelte';
   import MindmapCanvas from './components/MindmapCanvas.svelte';
   import NewMapModal from './components/NewMapModal.svelte';
+  import NodeEditModal, { type NodeEditMode } from './components/NodeEditModal.svelte';
   import SaveFileModal from './components/SaveFileModal.svelte';
   import SubtreeImportModal from './components/SubtreeImportModal.svelte';
   import { copyTextToClipboard, readTextFromClipboard } from './lib/clipboard';
@@ -17,6 +18,7 @@
     type FileHandleLike,
   } from './lib/fileAccess';
   import {
+    createTreeNode,
     exportNodesAsMarkdown,
     exportSubtreeAsMarkdown,
     inspectSubtreePaste,
@@ -31,17 +33,26 @@
     savePersistedState,
   } from './lib/storage';
   import {
+    addChildToNode,
+    addSiblingAfterNode,
     appendChildrenToNode,
     cloneTree,
     cloneTreeWithNewIds,
+    collapseAllNodes,
     collapseSubtreeRecursive,
     collectNodesInOrder,
     deleteNodesByIds,
+    expandAllNodes,
+    expandPathForSearch,
     expandSubtreeRecursive,
+    findMatchingNodeIds,
     findNodeById,
     getNodeDepth,
+    isNodeOrDescendant,
     moveNodesToParentAtIndex,
     moveNodesToTarget,
+    renameNodeById,
+    restoreSearchCollapsed,
     toggleNodeCollapsed,
   } from './lib/tree';
   import type { Mindmap, ParseResult, TreeNode } from './lib/types';
@@ -53,16 +64,30 @@
 
   let canvasRef: MindmapCanvas | undefined = $state();
   let fileInputRef: HTMLInputElement | undefined = $state();
+  let searchInputRef: HTMLInputElement | undefined = $state();
+
   let showNewMapModal = $state(false);
   let showMapManager = $state(false);
   let saveTargetMap: Mindmap | null = $state(null);
   let deleteTargetMap: Mindmap | null = $state(null);
   let activeMenuNode: TreeNode | null = $state(null);
   let importTargetNode: TreeNode | null = $state(null);
+  let editModalState: { mode: NodeEditMode; node: TreeNode } | null = $state(null);
 
   let selectedNodeIds: string[] = $state([]);
   let isMultiSelectMode = $state(false);
   let internalClipboardText = $state('');
+
+  // Focus Mode state
+  let focusedNodeId: string | null = $state(null);
+  let preFocusCamera: { panX: number; panY: number; scale: number } | null = null;
+
+  // Search state
+  let searchOpen = $state(false);
+  let searchQuery = $state('');
+  let searchMatchIndex = $state(0);
+  let searchTempCollapsedMap = new Map<string, boolean>();
+  let searchManualModifiedIds = new Set<string>();
 
   const fileHandles = new Map<string, FileHandleLike>();
 
@@ -87,10 +112,17 @@
 
   let undoStack: UndoEntry[] = $state([]);
   let redoStack: UndoEntry[] = $state([]);
-  let toastMessage: string | null = $state(null);
+  let toastState: { message: string; showUndo: boolean } | null = $state(null);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeMap = $derived(maps.find((m) => m.id === activeMapId) ?? maps[0] ?? null);
+
+  const focusedNode = $derived.by(() => {
+    if (!activeMap || !focusedNodeId) return null;
+    return findNodeById(activeMap.root, focusedNodeId);
+  });
+
+  const displayRoot = $derived(focusedNode ?? activeMap?.root ?? null);
 
   const selectedNodes = $derived.by(() => {
     if (!activeMap || selectedNodeIds.length === 0) return [];
@@ -100,11 +132,18 @@
 
   const selectedNonRootNodes = $derived.by(() => {
     if (!activeMap) return [];
-    return selectedNodes.filter((n) => n.id !== activeMap.root.id);
+    const effectiveRootId = focusedNode?.id ?? activeMap.root.id;
+    return selectedNodes.filter((n) => n.id !== activeMap.root.id && n.id !== effectiveRootId);
   });
 
   const canModifySelected = $derived(selectedNonRootNodes.length > 0);
   const canCopySelected = $derived(selectedNodes.length > 0);
+  const hasClipboard = $derived(internalClipboardText.trim().length > 0);
+
+  const searchMatches = $derived.by(() => {
+    if (!activeMap || !searchOpen || !searchQuery.trim()) return [];
+    return findMatchingNodeIds(activeMap.root, searchQuery);
+  });
 
   function persist() {
     savePersistedState({
@@ -113,15 +152,17 @@
     });
   }
 
-  function showToast(message: string) {
+  function showToast(message: string, options?: { showUndo?: boolean; durationMs?: number }) {
     if (toastTimer) {
       clearTimeout(toastTimer);
     }
-    toastMessage = message;
+    const showUndo = options?.showUndo ?? false;
+    const durationMs = options?.durationMs ?? (showUndo ? 3500 : 2800);
+    toastState = { message, showUndo };
     toastTimer = setTimeout(() => {
-      toastMessage = null;
+      toastState = null;
       toastTimer = null;
-    }, 3000);
+    }, durationMs);
   }
 
   function pushTreeUndo(label: string) {
@@ -146,6 +187,110 @@
       m.id === activeMap.id ? { ...m, root: nextRoot, updatedAt: Date.now() } : m,
     );
     persist();
+  }
+
+  function restorePreviousSearchPath() {
+    if (!activeMap || searchTempCollapsedMap.size === 0) {
+      searchTempCollapsedMap.clear();
+      return;
+    }
+    const saved = new Map(searchTempCollapsedMap);
+    const manual = new Set(searchManualModifiedIds);
+    searchTempCollapsedMap.clear();
+    updateActiveRoot((root) => restoreSearchCollapsed(root, saved, manual));
+  }
+
+  async function jumpToSearchMatch(index: number) {
+    if (!activeMap || searchMatches.length === 0) return;
+    const wrapped = ((index % searchMatches.length) + searchMatches.length) % searchMatches.length;
+    searchMatchIndex = wrapped;
+    const matchId = searchMatches[wrapped];
+
+    restorePreviousSearchPath();
+
+    // If match is outside current focus subtree, exit focus cleanly
+    if (focusedNode && !isNodeOrDescendant(focusedNode, matchId)) {
+      focusedNodeId = null;
+      preFocusCamera = null;
+    }
+
+    const { root: nextRoot, changedCollapsedMap } = expandPathForSearch(activeMap.root, matchId);
+    searchTempCollapsedMap = changedCollapsedMap;
+    if (changedCollapsedMap.size > 0) {
+      updateActiveRoot(() => nextRoot);
+    }
+
+    selectedNodeIds = [matchId];
+    isMultiSelectMode = false;
+    await tick();
+    await canvasRef?.centerOnNode(matchId);
+  }
+
+  async function openSearch() {
+    searchOpen = true;
+    searchMatchIndex = 0;
+    searchTempCollapsedMap.clear();
+    searchManualModifiedIds.clear();
+    await tick();
+    searchInputRef?.focus();
+  }
+
+  function closeSearch(preserveCurrentPath = false) {
+    if (!preserveCurrentPath) {
+      restorePreviousSearchPath();
+    } else {
+      searchTempCollapsedMap.clear();
+    }
+    searchManualModifiedIds.clear();
+    searchOpen = false;
+    searchQuery = '';
+    searchMatchIndex = 0;
+  }
+
+  function handleSearchInput(val: string) {
+    searchQuery = val;
+    searchMatchIndex = 0;
+    if (!val.trim()) {
+      restorePreviousSearchPath();
+      return;
+    }
+    if (searchMatches.length > 0) {
+      void jumpToSearchMatch(0);
+    } else {
+      restorePreviousSearchPath();
+    }
+  }
+
+  function keepSearchPathIfActive() {
+    if (searchOpen) {
+      searchTempCollapsedMap.clear();
+    }
+  }
+
+  function enterFocusMode(nodeId: string) {
+    if (!activeMap) return;
+    const target = findNodeById(activeMap.root, nodeId);
+    if (!target) return;
+    if (!focusedNodeId && canvasRef) {
+      preFocusCamera = canvasRef.getCamera();
+    }
+    focusedNodeId = nodeId;
+    selectedNodeIds = [nodeId];
+    isMultiSelectMode = false;
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+  }
+
+  async function exitFocusMode() {
+    if (!focusedNodeId) return;
+    const savedCam = preFocusCamera;
+    focusedNodeId = null;
+    preFocusCamera = null;
+    await tick();
+    if (savedCam && canvasRef) {
+      canvasRef.setCamera(savedCam);
+    } else {
+      void canvasRef?.fitToView();
+    }
   }
 
   function toggleMultiSelectNode(nodeId: string) {
@@ -184,9 +329,9 @@
         return;
       }
 
-      // Short click on a different level exits multi-select mode and selects the clicked node
       isMultiSelectMode = false;
       selectedNodeIds = [nodeId];
+      keepSearchPathIfActive();
       return;
     }
 
@@ -195,11 +340,15 @@
 
     if (!wasAlreadySelected) {
       selectedNodeIds = [nodeId];
+      keepSearchPathIfActive();
       return;
     }
 
     const existing = findNodeById(activeMap.root, nodeId);
     if (!existing || existing.children.length === 0) return;
+    if (searchOpen) {
+      searchManualModifiedIds.add(nodeId);
+    }
     const isCollapsing = !existing.collapsed;
     pushTreeUndo(isCollapsing ? 'Zuklappen' : 'Aufklappen');
     updateActiveRoot((root) => toggleNodeCollapsed(root, nodeId));
@@ -220,6 +369,48 @@
       selectedNodeIds = [nodeId];
     }
     showToast('Mehrfachauswahl aktiv · Tippen zum Wählen');
+  }
+
+  function handleClearSelection() {
+    selectedNodeIds = [];
+    isMultiSelectMode = false;
+  }
+
+  function handleBranchExpandOrCollapse(expand: boolean) {
+    if (!activeMap || selectedNodes.length === 0) return;
+    const ids = selectedNodes.map((n) => n.id);
+    if (searchOpen) {
+      ids.forEach((id) => searchManualModifiedIds.add(id));
+    }
+    pushTreeUndo(expand ? 'Ast aufklappen' : 'Ast zuklappen');
+    updateActiveRoot((root) => {
+      let next = root;
+      for (const id of ids) {
+        next = expand ? expandSubtreeRecursive(next, id) : collapseSubtreeRecursive(next, id);
+      }
+      return next;
+    });
+    if (!expand && ids.length === 1) {
+      void canvasRef?.centerOnNode(ids[0]);
+    }
+  }
+
+  function handleGlobalExpandAll() {
+    if (!activeMap) return;
+    keepSearchPathIfActive();
+    pushTreeUndo('Alle aufklappen');
+    updateActiveRoot((root) => expandAllNodes(root));
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+  }
+
+  function handleGlobalCollapseAll() {
+    if (!activeMap) return;
+    keepSearchPathIfActive();
+    pushTreeUndo('Alle zuklappen');
+    updateActiveRoot((root) => collapseAllNodes(root));
+    selectedNodeIds = [focusedNode?.id ?? activeMap.root.id];
+    isMultiSelectMode = false;
+    requestAnimationFrame(() => void canvasRef?.fitToView());
   }
 
   function handleTempExpandNode(nodeId: string, collapsed: boolean) {
@@ -243,11 +434,11 @@
     if (!activeMap || nodeIds.length === 0) return;
     const targetNode = findNodeById(activeMap.root, targetId);
     if (!targetNode) return;
-    const label =
+    pushTreeUndo(
       nodeIds.length === 1
         ? `Knoten unter „${targetNode.text}“ verschieben`
-        : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschieben`;
-    pushTreeUndo(label);
+        : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschieben`,
+    );
     updateActiveRoot((root) => moveNodesToTarget(root, new Set(nodeIds), targetId));
     isMultiSelectMode = false;
     selectedNodeIds = [];
@@ -262,65 +453,21 @@
     if (!activeMap || nodeIds.length === 0) return;
     const parentNode = findNodeById(activeMap.root, parentId);
     if (!parentNode) return;
-    const label =
+    pushTreeUndo(
       nodeIds.length === 1
         ? `Knoten unter „${parentNode.text}“ einsortieren`
-        : `${nodeIds.length} Knoten unter „${parentNode.text}“ einsortieren`;
-    pushTreeUndo(label);
+        : `${nodeIds.length} Knoten unter „${parentNode.text}“ einsortieren`,
+    );
     updateActiveRoot((root) =>
       moveNodesToParentAtIndex(root, new Set(nodeIds), parentId, insertIndex),
     );
     isMultiSelectMode = false;
     selectedNodeIds = [];
     showToast(
-      nodeIds.length === 1 ? 'Knoten dazwischen geschoben' : `${nodeIds.length} Knoten dazwischen geschoben`,
+      nodeIds.length === 1
+        ? 'Knoten dazwischen geschoben'
+        : `${nodeIds.length} Knoten dazwischen geschoben`,
     );
-  }
-
-  function handleClearSelection() {
-    selectedNodeIds = [];
-    isMultiSelectMode = false;
-  }
-
-  function handleTripleTapNode(nodeId: string, expandAll: boolean) {
-    if (!activeMap) return;
-    const existing = findNodeById(activeMap.root, nodeId);
-    selectedNodeIds = [nodeId];
-    if (!existing || existing.children.length === 0) return;
-
-    // Coalesce up to 2 preceding single-tap undo entries so one Undo reverts the whole triple-tap
-    let baseEntry: UndoEntry | null = null;
-    for (let i = 0; i < 2; i++) {
-      const last = undoStack[undoStack.length - 1];
-      if (
-        last &&
-        last.kind === 'tree' &&
-        last.mapId === activeMap.id &&
-        (last.label === 'Zuklappen' || last.label === 'Aufklappen')
-      ) {
-        undoStack = undoStack.slice(0, -1);
-        baseEntry = last;
-      } else {
-        break;
-      }
-    }
-
-    if (baseEntry && baseEntry.kind === 'tree') {
-      undoStack = [
-        ...undoStack,
-        { ...baseEntry, label: expandAll ? 'Ast aufklappen' : 'Ast zuklappen' },
-      ];
-      redoStack = [];
-    } else {
-      pushTreeUndo(expandAll ? 'Ast aufklappen' : 'Ast zuklappen');
-    }
-
-    updateActiveRoot((root) =>
-      expandAll ? expandSubtreeRecursive(root, nodeId) : collapseSubtreeRecursive(root, nodeId),
-    );
-    if (!expandAll) {
-      void canvasRef?.centerOnNode(nodeId);
-    }
   }
 
   function handleDeleteSelectedNodes() {
@@ -333,7 +480,10 @@
     updateActiveRoot((root) => deleteNodesByIds(root, ids));
     selectedNodeIds = [];
     isMultiSelectMode = false;
-    showToast(count === 1 ? `„${selectedNonRootNodes[0].text}“ gelöscht` : `${count} Knoten gelöscht`);
+    showToast(
+      count === 1 ? `„${selectedNonRootNodes[0].text}“ gelöscht` : `${count} Knoten gelöscht`,
+      { showUndo: true },
+    );
   }
 
   async function handleCopySelectedNodes() {
@@ -359,18 +509,22 @@
     await copyTextToClipboard(md);
 
     const count = nodesToCut.length;
-    const label = count === 1 ? `„${nodesToCut[0].text}“ ausschneiden` : `${count} Knoten ausschneiden`;
+    const label =
+      count === 1 ? `„${nodesToCut[0].text}“ ausschneiden` : `${count} Knoten ausschneiden`;
     pushTreeUndo(label);
     const ids = new Set(nodesToCut.map((n) => n.id));
     updateActiveRoot((root) => deleteNodesByIds(root, ids));
     selectedNodeIds = [];
     isMultiSelectMode = false;
-    showToast(count === 1 ? `„${nodesToCut[0].text}“ ausgeschnitten` : `${count} Knoten ausgeschnitten`);
+    showToast(
+      count === 1 ? `„${nodesToCut[0].text}“ ausgeschnitten` : `${count} Knoten ausgeschnitten`,
+      { showUndo: true },
+    );
   }
 
   async function handlePasteUnderSelected() {
     if (!activeMap) return;
-    const targets = selectedNodes.length > 0 ? selectedNodes : [activeMap.root];
+    const targets = selectedNodes.length > 0 ? selectedNodes : [displayRoot ?? activeMap.root];
 
     const systemText = await readTextFromClipboard();
     const rawText =
@@ -407,10 +561,48 @@
         return next;
       });
       isMultiSelectMode = false;
-      showToast(`${baseNodes.length} Knoten eingefügt`);
+      const msg =
+        targets.length === 1
+          ? `${baseNodes.length} Knoten unter ‚${targets[0].text}‘ eingefügt`
+          : `${baseNodes.length} Knoten unter ${targets.length} Knoten eingefügt`;
+      showToast(msg, { showUndo: true, durationMs: 3500 });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Einfügen fehlgeschlagen');
     }
+  }
+
+  function openNodeEditModal(mode: NodeEditMode, node: TreeNode) {
+    keepSearchPathIfActive();
+    editModalState = { mode, node };
+  }
+
+  async function handleSaveNodeEdit(text: string) {
+    if (!activeMap || !editModalState) return;
+    const { mode, node } = editModalState;
+    editModalState = null;
+
+    if (mode === 'rename') {
+      pushTreeUndo('Knoten umbenennen');
+      updateActiveRoot((root) => renameNodeById(root, node.id, text));
+      if (node.id === activeMap.root.id && activeMap.id !== GUIDE_MAP_ID) {
+        maps = maps.map((m) => (m.id === activeMap.id ? { ...m, title: text } : m));
+        persist();
+      }
+      selectedNodeIds = [node.id];
+      return;
+    }
+
+    const newNode = createTreeNode(text, [], true);
+    if (mode === 'add-child') {
+      pushTreeUndo(`Kind unter „${node.text}“ anlegen`);
+      updateActiveRoot((root) => addChildToNode(root, node.id, newNode));
+    } else {
+      pushTreeUndo(`Geschwister nach „${node.text}“ anlegen`);
+      updateActiveRoot((root) => addSiblingAfterNode(root, node.id, newNode));
+    }
+    selectedNodeIds = [newNode.id];
+    await tick();
+    await canvasRef?.centerOnNode(newNode.id);
   }
 
   async function applyHistoryEntry(
@@ -439,6 +631,11 @@
       );
       activeMapId = entry.mapId;
       selectedNodeIds = entry.selectedNodeIds;
+      isMultiSelectMode = false;
+      if (focusedNodeId && !findNodeById(entry.root, focusedNodeId)) {
+        focusedNodeId = null;
+        preFocusCamera = null;
+      }
       persist();
       showToast(
         targetStack === 'redo'
@@ -449,7 +646,6 @@
     }
 
     if (targetStack === 'redo') {
-      // Undo a map deletion -> restore map, push inverse (delete-map) to redoStack
       const inverse: UndoEntry = { ...entry };
       redoStack = [...redoStack.slice(-29), inverse];
 
@@ -477,13 +673,12 @@
       return;
     }
 
-    // Redo a map deletion -> remove map again, push inverse to undoStack
     undoStack = [...undoStack.slice(-29), { ...entry }];
     if (entry.deletedFileHandle && typeof entry.deletedFileHandle.remove === 'function') {
       try {
         await entry.deletedFileHandle.remove();
       } catch {
-        // Ignore if file was already gone or permission revoked
+        // Ignore if file was already gone
       }
     }
     const remaining = maps.filter((m) => m.id !== entry.map.id);
@@ -498,7 +693,8 @@
       }
     }
     selectedNodeIds = [];
-    isMultiSelectMode = false;
+    focusedNodeId = null;
+    preFocusCamera = null;
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
     showToast(`Wiederholt: ${entry.label}`);
@@ -534,6 +730,9 @@
     activeMapId = newMap.id;
     selectedNodeIds = [];
     isMultiSelectMode = false;
+    focusedNodeId = null;
+    preFocusCamera = null;
+    closeSearch(true);
     persist();
     showNewMapModal = false;
     showToast(`Mindmap „${newMap.title}“ angelegt`);
@@ -545,6 +744,9 @@
     activeMapId = id;
     selectedNodeIds = [];
     isMultiSelectMode = false;
+    focusedNodeId = null;
+    preFocusCamera = null;
+    closeSearch(true);
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
   }
@@ -616,12 +818,15 @@
     }
     selectedNodeIds = [];
     isMultiSelectMode = false;
+    focusedNodeId = null;
+    preFocusCamera = null;
     persist();
     requestAnimationFrame(() => void canvasRef?.fitToView());
     showToast(
       fileDeleted
         ? `„${target.title}“ & Datei gelöscht`
         : `„${target.title}“ aus App gelöscht`,
+      { showUndo: true },
     );
   }
 
@@ -734,16 +939,66 @@
   function handleImportSubtree(newNodes: TreeNode[]) {
     if (!activeMap || !importTargetNode) return;
     const targetId = importTargetNode.id;
-    pushTreeUndo(`Unter „${importTargetNode.text}“ einfügen`);
+    const targetName = importTargetNode.text;
+    pushTreeUndo(`Unter „${targetName}“ einfügen`);
     updateActiveRoot((root) => appendChildrenToNode(root, targetId, newNodes));
     importTargetNode = null;
-    showToast(`${newNodes.length} Unterknoten angehängt`);
+    showToast(`${newNodes.length} Knoten unter ‚${targetName}‘ eingefügt`, {
+      showUndo: true,
+      durationMs: 3500,
+    });
+  }
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const isInputFocused = Boolean(
+      activeEl &&
+        (activeEl.tagName === 'INPUT' ||
+          activeEl.tagName === 'TEXTAREA' ||
+          activeEl.isContentEditable),
+    );
+    if (isInputFocused) return;
+    if (
+      showNewMapModal ||
+      showMapManager ||
+      saveTargetMap ||
+      deleteTargetMap ||
+      activeMenuNode ||
+      importTargetNode ||
+      editModalState
+    ) {
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      void openSearch();
+      return;
+    }
+
+    if (selectedNodes.length !== 1) return;
+    const current = selectedNodes[0];
+
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      openNodeEditModal('add-child', current);
+    } else if (e.key === 'Enter') {
+      if (activeMap && current.id !== activeMap.root.id && current.id !== focusedNode?.id) {
+        e.preventDefault();
+        openNodeEditModal('add-sibling', current);
+      }
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      openNodeEditModal('rename', current);
+    }
   }
 
   onMount(() => {
     persist();
   });
 </script>
+
+<svelte:window onkeydown={handleGlobalKeydown} />
 
 <div class="app-shell">
   <header class="top-bar">
@@ -761,6 +1016,15 @@
     <div class="toolbar-actions">
       <button
         type="button"
+        class={['tool-btn', searchOpen && 'is-active']}
+        onclick={() => (searchOpen ? closeSearch() : openSearch())}
+        title="Suchen"
+        aria-label="Suchen"
+      >
+        🔍
+      </button>
+      <button
+        type="button"
         class="tool-btn"
         onclick={() => canvasRef?.fitToView()}
         title="Zentrieren / Fit-to-View"
@@ -770,52 +1034,28 @@
       </button>
       <button
         type="button"
-        class="tool-btn danger"
-        disabled={!canModifySelected}
-        onclick={handleDeleteSelectedNodes}
-        title="Markierte Knoten & Unterknoten löschen"
-        aria-label="Knoten löschen"
+        class="tool-btn"
+        onclick={handleGlobalExpandAll}
+        title="Alle aufklappen"
+        aria-label="Alle aufklappen"
       >
-        🗑
+        ⊞
       </button>
       <button
         type="button"
         class="tool-btn"
-        disabled={!canCopySelected}
-        onclick={handleCopySelectedNodes}
-        title="Markierte Knoten als Markdown kopieren"
-        aria-label="Knoten kopieren"
+        onclick={handleGlobalCollapseAll}
+        title="Alle zuklappen"
+        aria-label="Alle zuklappen"
       >
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-        </svg>
-      </button>
-      <button
-        type="button"
-        class="tool-btn"
-        disabled={!canModifySelected}
-        onclick={handleCutSelectedNodes}
-        title="Markierte Knoten & Unterknoten ausschneiden"
-        aria-label="Knoten ausschneiden"
-      >
-        ✂
-      </button>
-      <button
-        type="button"
-        class="tool-btn"
-        onclick={handlePasteUnderSelected}
-        title="Aus Zwischenablage unter markiertem Knoten einfügen"
-        aria-label="Einfügen"
-      >
-        📋
+        ⊟
       </button>
       <button
         type="button"
         class="tool-btn"
         disabled={undoStack.length === 0}
         onclick={handleUndo}
-        title="Letzte Aktion rückgängig machen"
+        title="Rückgängig"
         aria-label="Rückgängig"
       >
         ↩
@@ -825,13 +1065,67 @@
         class="tool-btn"
         disabled={redoStack.length === 0}
         onclick={handleRedo}
-        title="Rückgängig gemachte Aktion wiederholen"
+        title="Wiederholen"
         aria-label="Wiederholen"
       >
         ↪
       </button>
     </div>
   </header>
+
+  {#if searchOpen}
+    <div class="search-bar" role="search">
+      <input
+        bind:this={searchInputRef}
+        type="search"
+        class="search-input"
+        placeholder="Knoten suchen…"
+        value={searchQuery}
+        oninput={(e) => handleSearchInput(e.currentTarget.value)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            if (searchMatches.length > 0) {
+              void jumpToSearchMatch(searchMatchIndex + (e.shiftKey ? -1 : 1));
+            }
+          } else if (e.key === 'Escape') {
+            closeSearch();
+          }
+        }}
+      />
+      <span class="search-count">
+        {searchMatches.length > 0 ? `${searchMatchIndex + 1} / ${searchMatches.length}` : '0 / 0'}
+      </span>
+      <button
+        type="button"
+        class="search-nav-btn"
+        disabled={searchMatches.length === 0}
+        onclick={() => jumpToSearchMatch(searchMatchIndex - 1)}
+      >
+        Zurück
+      </button>
+      <button
+        type="button"
+        class="search-nav-btn"
+        disabled={searchMatches.length === 0}
+        onclick={() => jumpToSearchMatch(searchMatchIndex + 1)}
+      >
+        Weiter
+      </button>
+      <button type="button" class="search-close-btn" onclick={() => closeSearch()}>
+        Schließen
+      </button>
+    </div>
+  {/if}
+
+  {#if focusedNode}
+    <div class="focus-banner">
+      <span class="focus-label">Fokus: <strong>{focusedNode.text}</strong></span>
+      <button type="button" class="focus-exit-btn" onclick={exitFocusMode}>
+        Beenden
+      </button>
+    </div>
+  {/if}
 
   <input
     bind:this={fileInputRef}
@@ -842,25 +1136,155 @@
   />
 
   <main class="main-area">
-    {#if activeMap}
+    {#if activeMap && displayRoot}
       {#key activeMap.id}
         <MindmapCanvas
           bind:this={canvasRef}
-          root={activeMap.root}
+          root={displayRoot}
           {selectedNodeIds}
           {isMultiSelectMode}
           onShortTapNode={handleShortTapNode}
-          onTripleTapNode={handleTripleTapNode}
           onEnterMultiSelect={handleEnterMultiSelect}
           onTempExpandNode={handleTempExpandNode}
           onDropNodes={handleDropNodes}
           onDropNodesBetween={handleDropNodesBetween}
           onClearSelection={handleClearSelection}
-          onOpenNodeMenu={(node) => (activeMenuNode = node)}
+          onOpenNodeMenu={(node) => {
+            selectedNodeIds = [node.id];
+            activeMenuNode = node;
+          }}
         />
       {/key}
     {/if}
   </main>
+
+  {#if selectedNodes.length > 0 || isMultiSelectMode}
+    <nav class="bottom-context-bar" aria-label="Knoten-Aktionen">
+      {#if isMultiSelectMode}
+        <span class="multi-chip">{selectedNodes.length} gewählt</span>
+        <button
+          type="button"
+          class="ctx-btn"
+          disabled={selectedNodes.length === 0}
+          onclick={() => handleBranchExpandOrCollapse(true)}
+        >
+          Ast auf
+        </button>
+        <button
+          type="button"
+          class="ctx-btn"
+          disabled={selectedNodes.length === 0}
+          onclick={() => handleBranchExpandOrCollapse(false)}
+        >
+          Ast zu
+        </button>
+        <button
+          type="button"
+          class="ctx-btn"
+          disabled={!canCopySelected}
+          onclick={handleCopySelectedNodes}
+        >
+          Kopieren
+        </button>
+        <button
+          type="button"
+          class="ctx-btn"
+          disabled={!canModifySelected}
+          onclick={handleCutSelectedNodes}
+        >
+          Ausschneiden
+        </button>
+        <button
+          type="button"
+          class="ctx-btn danger"
+          disabled={!canModifySelected}
+          onclick={handleDeleteSelectedNodes}
+        >
+          Löschen
+        </button>
+        <button
+          type="button"
+          class="ctx-btn primary"
+          onclick={() => (isMultiSelectMode = false)}
+        >
+          Fertig
+        </button>
+      {:else if selectedNodes.length === 1}
+        {@const sel = selectedNodes[0]}
+        <button
+          type="button"
+          class="ctx-btn primary"
+          onclick={() => openNodeEditModal('add-child', sel)}
+        >
+          + Kind
+        </button>
+        <button
+          type="button"
+          class="ctx-btn"
+          onclick={() => openNodeEditModal('rename', sel)}
+        >
+          ✎ Bearbeiten
+        </button>
+        {#if sel.children.length > 0}
+          <button
+            type="button"
+            class="ctx-btn"
+            onclick={() => handleBranchExpandOrCollapse(true)}
+          >
+            Ast auf
+          </button>
+          <button
+            type="button"
+            class="ctx-btn"
+            onclick={() => handleBranchExpandOrCollapse(false)}
+          >
+            Ast zu
+          </button>
+        {/if}
+        {#if sel.id !== focusedNode?.id}
+          <button
+            type="button"
+            class="ctx-btn"
+            onclick={() => enterFocusMode(sel.id)}
+          >
+            Fokus
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="ctx-btn"
+          onclick={handleCopySelectedNodes}
+        >
+          Kopieren
+        </button>
+        <button
+          type="button"
+          class="ctx-btn"
+          disabled={!canModifySelected}
+          onclick={handleCutSelectedNodes}
+        >
+          Ausschneiden
+        </button>
+        {#if hasClipboard}
+          <button
+            type="button"
+            class="ctx-btn"
+            onclick={handlePasteUnderSelected}
+          >
+            Einfügen
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="ctx-btn danger"
+          disabled={!canModifySelected}
+          onclick={handleDeleteSelectedNodes}
+        >
+          Löschen
+        </button>
+      {/if}
+    </nav>
+  {/if}
 
   {#if activeMenuNode}
     <div
@@ -893,11 +1317,47 @@
             type="button"
             class="sheet-action-btn"
             onclick={() => {
+              const target = activeMenuNode;
+              activeMenuNode = null;
+              if (target) openNodeEditModal('add-child', target);
+            }}
+          >
+            <span>+ Kind anlegen</span>
+            <span class="sheet-sub">Neuen Unterknoten direkt erstellen</span>
+          </button>
+          <button
+            type="button"
+            class="sheet-action-btn"
+            onclick={() => {
+              const target = activeMenuNode;
+              activeMenuNode = null;
+              if (target) openNodeEditModal('rename', target);
+            }}
+          >
+            <span>Bearbeiten</span>
+            <span class="sheet-sub">Knotentext ändern</span>
+          </button>
+          <button
+            type="button"
+            class="sheet-action-btn"
+            onclick={() => {
+              const target = activeMenuNode;
+              activeMenuNode = null;
+              if (target) enterFocusMode(target.id);
+            }}
+          >
+            <span>Fokus</span>
+            <span class="sheet-sub">Nur diesen Unterbaum anzeigen</span>
+          </button>
+          <button
+            type="button"
+            class="sheet-action-btn"
+            onclick={() => {
               importTargetNode = activeMenuNode;
               activeMenuNode = null;
             }}
           >
-            <span>Unterknoten einfügen</span>
+            <span>Unterknoten einfügen (Markdown)</span>
             <span class="sheet-sub">Markdown hinten anhängen</span>
           </button>
           <button
@@ -917,6 +1377,15 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if editModalState}
+    <NodeEditModal
+      mode={editModalState.mode}
+      targetText={editModalState.node.text}
+      onClose={() => (editModalState = null)}
+      onSave={handleSaveNodeEdit}
+    />
   {/if}
 
   {#if saveTargetMap}
@@ -966,9 +1435,18 @@
     />
   {/if}
 
-  {#if toastMessage}
-    <div class="toast" role="status" aria-live="polite">
-      <span>{toastMessage}</span>
+  {#if toastState}
+    <div
+      class={['toast', (selectedNodes.length > 0 || isMultiSelectMode) && 'above-bottom-bar']}
+      role="status"
+      aria-live="polite"
+    >
+      <span>{toastState.message}</span>
+      {#if toastState.showUndo && undoStack.length > 0}
+        <button type="button" class="toast-undo-btn" onclick={handleUndo}>
+          Rückgängig
+        </button>
+      {/if}
     </div>
   {/if}
 </div>
@@ -1036,7 +1514,7 @@
   .toolbar-actions {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 3px;
     flex-shrink: 0;
   }
 
@@ -1044,21 +1522,23 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 38px;
+    min-width: 40px;
     min-height: 48px;
-    padding: 0 4px;
+    padding: 0 6px;
     border: 1.5px solid #e2e8f0;
     border-radius: 12px;
     background: #ffffff;
     color: #0f172a;
-    font-size: 16px;
+    font-size: 17px;
     font-weight: 600;
     cursor: pointer;
     touch-action: manipulation;
   }
 
-  .tool-btn.danger:not(:disabled) {
-    color: #dc2626;
+  .tool-btn.is-active {
+    background: #f0fdfa;
+    border-color: #0f766e;
+    color: #0f766e;
   }
 
   .tool-btn:disabled {
@@ -1066,10 +1546,160 @@
     cursor: not-allowed;
   }
 
+  .search-bar {
+    z-index: 19;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    overflow-x: auto;
+  }
+
+  .search-input {
+    flex: 1;
+    min-width: 110px;
+    min-height: 44px;
+    padding: 6px 10px;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 10px;
+    font-size: 14px;
+    background: #ffffff;
+    color: #0f172a;
+  }
+
+  .search-input:focus {
+    outline: none;
+    border-color: #0f766e;
+  }
+
+  .search-count {
+    flex-shrink: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: #475569;
+    padding: 0 4px;
+  }
+
+  .search-nav-btn,
+  .search-close-btn {
+    flex-shrink: 0;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 10px;
+    background: #ffffff;
+    color: #0f172a;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .search-nav-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .focus-banner {
+    z-index: 18;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 12px;
+    background: #f0fdfa;
+    border-bottom: 1px solid #99f6e4;
+    color: #0f766e;
+    font-size: 13px;
+  }
+
+  .focus-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .focus-exit-btn {
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 4px 12px;
+    border: 1px solid #0f766e;
+    border-radius: 999px;
+    background: #ffffff;
+    color: #0f766e;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
   .main-area {
     flex: 1;
     min-height: 0;
     display: flex;
+  }
+
+  .bottom-context-bar {
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+    background: #ffffff;
+    border-top: 1px solid #e2e8f0;
+    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.06);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .bottom-context-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .multi-chip {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: #0f766e;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  .ctx-btn {
+    flex-shrink: 0;
+    min-height: 46px;
+    padding: 0 12px;
+    border: 1.5px solid #e2e8f0;
+    border-radius: 12px;
+    background: #f8fafc;
+    color: #0f172a;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .ctx-btn.primary {
+    background: #0f766e;
+    border-color: #0f766e;
+    color: #ffffff;
+  }
+
+  .ctx-btn.danger:not(:disabled) {
+    color: #dc2626;
+    border-color: #fecaca;
+    background: #fef2f2;
+  }
+
+  .ctx-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
   }
 
   .sr-only-file-input {
@@ -1128,14 +1758,30 @@
     z-index: 60;
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     max-width: calc(100vw - 24px);
-    padding: 10px 16px;
+    padding: 8px 14px;
     border-radius: 14px;
     background: #0f172a;
     color: #ffffff;
     font-size: 14px;
     font-weight: 500;
     box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
+  }
+
+  .toast.above-bottom-bar {
+    bottom: max(76px, calc(env(safe-area-inset-bottom) + 72px));
+  }
+
+  .toast-undo-btn {
+    min-height: 36px;
+    padding: 4px 10px;
+    border: none;
+    border-radius: 8px;
+    background: #14b8a6;
+    color: #042f2e;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
   }
 </style>

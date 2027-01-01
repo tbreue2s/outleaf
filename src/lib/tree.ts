@@ -350,3 +350,157 @@ export function moveNodesToParentAtIndex(
 
   return insertAt(withoutMoved);
 }
+
+export function addChildToNode(
+  root: TreeNode,
+  parentId: string,
+  newChild: TreeNode,
+): TreeNode {
+  return appendChildrenToNode(root, parentId, [newChild]);
+}
+
+export function addSiblingAfterNode(
+  root: TreeNode,
+  siblingId: string,
+  newSibling: TreeNode,
+): TreeNode {
+  if (root.id === siblingId) {
+    return root;
+  }
+
+  function visit(node: TreeNode): TreeNode {
+    const idx = node.children.findIndex((c) => c.id === siblingId);
+    if (idx !== -1) {
+      const nextChildren = [
+        ...node.children.slice(0, idx + 1),
+        newSibling,
+        ...node.children.slice(idx + 1),
+      ];
+      return { ...node, children: nextChildren };
+    }
+    let changed = false;
+    const nextChildren = node.children.map((c) => {
+      const u = visit(c);
+      if (u !== c) changed = true;
+      return u;
+    });
+    return changed ? { ...node, children: nextChildren } : node;
+  }
+
+  return visit(root);
+}
+
+export function renameNodeById(
+  root: TreeNode,
+  nodeId: string,
+  newText: string,
+): TreeNode {
+  if (root.id === nodeId) {
+    return { ...root, text: newText };
+  }
+  let changed = false;
+  const children = root.children.map((c) => {
+    const u = renameNodeById(c, nodeId, newText);
+    if (u !== c) changed = true;
+    return u;
+  });
+  return changed ? { ...root, children } : root;
+}
+
+export function expandAllNodes(root: TreeNode): TreeNode {
+  return setSubtreeCollapsed(root, false);
+}
+
+export function findMatchingNodeIds(root: TreeNode, query: string): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const matches: string[] = [];
+  function visit(node: TreeNode) {
+    if (node.text.toLowerCase().includes(q)) {
+      matches.push(node.id);
+    }
+    for (const child of node.children) {
+      visit(child);
+    }
+  }
+  visit(root);
+  return matches;
+}
+
+export function getAncestorIds(root: TreeNode, targetId: string): string[] | null {
+  function visit(node: TreeNode, path: string[]): string[] | null {
+    if (node.id === targetId) {
+      return path;
+    }
+    for (const child of node.children) {
+      const found = visit(child, [...path, node.id]);
+      if (found) return found;
+    }
+    return null;
+  }
+  return visit(root, []);
+}
+
+/**
+ * Expands only the collapsed ancestors along the path to `targetId` and returns
+ * a map of ancestor IDs whose `collapsed` flag was changed from `true` to `false`.
+ */
+export function expandPathForSearch(
+  root: TreeNode,
+  targetId: string,
+): { root: TreeNode; changedCollapsedMap: Map<string, boolean> } {
+  const ancestorIds = getAncestorIds(root, targetId);
+  if (!ancestorIds || ancestorIds.length === 0) {
+    return { root, changedCollapsedMap: new Map() };
+  }
+  const ancestorSet = new Set(ancestorIds);
+  const changedCollapsedMap = new Map<string, boolean>();
+
+  function visit(node: TreeNode): TreeNode {
+    let nextNode = node;
+    if (ancestorSet.has(node.id) && node.collapsed) {
+      changedCollapsedMap.set(node.id, true);
+      nextNode = { ...node, collapsed: false };
+    }
+    let changed = nextNode !== node;
+    const nextChildren = nextNode.children.map((c) => {
+      const u = visit(c);
+      if (u !== c) changed = true;
+      return u;
+    });
+    return changed ? { ...nextNode, children: nextChildren } : node;
+  }
+
+  return { root: visit(root), changedCollapsedMap };
+}
+
+/**
+ * Restores `collapsed` flags recorded in `savedMap`, skipping any node IDs
+ * that the user manually modified while search was active.
+ */
+export function restoreSearchCollapsed(
+  root: TreeNode,
+  savedMap: ReadonlyMap<string, boolean>,
+  manuallyModifiedIds: ReadonlySet<string>,
+): TreeNode {
+  if (savedMap.size === 0) return root;
+
+  function visit(node: TreeNode): TreeNode {
+    let nextNode = node;
+    const saved = savedMap.get(node.id);
+    if (saved !== undefined && !manuallyModifiedIds.has(node.id)) {
+      if (node.collapsed !== saved) {
+        nextNode = { ...node, collapsed: saved };
+      }
+    }
+    let changed = nextNode !== node;
+    const nextChildren = nextNode.children.map((c) => {
+      const u = visit(c);
+      if (u !== c) changed = true;
+      return u;
+    });
+    return changed ? { ...nextNode, children: nextChildren } : node;
+  }
+
+  return visit(root);
+}

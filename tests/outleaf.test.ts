@@ -7,15 +7,24 @@ import {
   resolveSubtreeImport,
 } from '../src/lib/parser';
 import {
+  addChildToNode,
+  addSiblingAfterNode,
   appendChildrenToNode,
   collapseAllNodes,
   collapseSubtreeRecursive,
   deleteNodeById,
   deleteNodesByIds,
+  expandAllNodes,
+  expandPathForSearch,
   expandSubtreeRecursive,
+  findMatchingNodeIds,
+  findNodeById,
   getNodeDepth,
+  isNodeOrDescendant,
   moveNodesToParentAtIndex,
   moveNodesToTarget,
+  renameNodeById,
+  restoreSearchCollapsed,
   toggleNodeCollapsed,
   toggleSubtreeRecursive,
 } from '../src/lib/tree';
@@ -388,5 +397,90 @@ describe('Collapse / Expand State & Preservation', () => {
       'Third',
       'Fourth',
     ]);
+  });
+});
+
+describe('Search, Temporary Expand & Focus Helpers', () => {
+  it('finds case-insensitive matches, temporarily expands path, and restores collapsed state on next match', () => {
+    const parsed = parseMarkdown(`Root
+- Alpha
+  - Target One
+- Beta
+  - Nested
+    - Target Two`);
+
+    let root = parsed.root;
+    const alpha = root.children[0];
+    const beta = root.children[1];
+    const nested = beta.children[0];
+
+    const matches = findMatchingNodeIds(root, 'target');
+    expect(matches).toHaveLength(2);
+
+    // Jump to match 1 (Target One under Alpha)
+    const step1 = expandPathForSearch(root, matches[0]);
+    root = step1.root;
+    expect(root.collapsed).toBe(false);
+    expect(root.children[0].collapsed).toBe(false); // Alpha opened
+    expect(root.children[1].collapsed).toBe(true); // Beta still collapsed
+    expect(step1.changedCollapsedMap.has(root.id)).toBe(true);
+    expect(step1.changedCollapsedMap.has(alpha.id)).toBe(true);
+
+    // Jump to match 2 -> restore step1 first, then expand path to match 2
+    root = restoreSearchCollapsed(root, step1.changedCollapsedMap, new Set());
+    expect(root.collapsed).toBe(true);
+    expect(root.children[0].collapsed).toBe(true);
+
+    const step2 = expandPathForSearch(root, matches[1]);
+    root = step2.root;
+    expect(root.collapsed).toBe(false);
+    expect(root.children[1].collapsed).toBe(false); // Beta opened
+    expect(root.children[1].children[0].collapsed).toBe(false); // Nested opened
+
+    // If user manually kept Beta open, restoring step2 skips Beta
+    root = restoreSearchCollapsed(root, step2.changedCollapsedMap, new Set([beta.id]));
+    expect(root.collapsed).toBe(true);
+    expect(root.children[1].collapsed).toBe(false); // Beta stayed open
+    expect(root.children[1].children[0].collapsed).toBe(true); // Nested restored
+    expect(nested.id).toBe(root.children[1].children[0].id);
+  });
+
+  it('supports direct add child, add sibling, rename, expandAll, and focus subtree checks', () => {
+    const parsed = parseMarkdown(`Root
+- Branch A
+  - Child A1
+- Branch B`);
+    let root = parsed.root;
+    const branchA = root.children[0];
+    const childA1 = branchA.children[0];
+
+    root = addChildToNode(root, branchA.id, {
+      id: 'new-child',
+      text: 'Child A2',
+      children: [],
+      collapsed: true,
+    });
+    expect(root.children[0].collapsed).toBe(false);
+    expect(root.children[0].children.map((c) => c.text)).toEqual(['Child A1', 'Child A2']);
+
+    root = addSiblingAfterNode(root, branchA.id, {
+      id: 'new-sib',
+      text: 'Branch A-bis',
+      children: [],
+      collapsed: true,
+    });
+    expect(root.children.map((c) => c.text)).toEqual(['Branch A', 'Branch A-bis', 'Branch B']);
+
+    root = renameNodeById(root, 'new-child', 'Child A2 Renamed');
+    expect(findNodeById(root, 'new-child')?.text).toBe('Child A2 Renamed');
+
+    // Focus subtree check
+    const focusedRoot = findNodeById(root, branchA.id)!;
+    expect(isNodeOrDescendant(focusedRoot, childA1.id)).toBe(true);
+    expect(isNodeOrDescendant(focusedRoot, 'new-sib')).toBe(false);
+
+    const allOpen = expandAllNodes(root);
+    expect(allOpen.collapsed).toBe(false);
+    expect(allOpen.children[0].collapsed).toBe(false);
   });
 });

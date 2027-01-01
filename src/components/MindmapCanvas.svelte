@@ -9,7 +9,6 @@
     selectedNodeIds: string[];
     isMultiSelectMode: boolean;
     onShortTapNode: (nodeId: string) => void;
-    onTripleTapNode: (nodeId: string, expandAll: boolean) => void;
     onEnterMultiSelect: (nodeId: string) => void;
     onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
     onDropNodes: (nodeIds: string[], targetId: string) => void;
@@ -23,7 +22,6 @@
     selectedNodeIds,
     isMultiSelectMode,
     onShortTapNode,
-    onTripleTapNode,
     onEnterMultiSelect,
     onTempExpandNode,
     onDropNodes,
@@ -36,7 +34,7 @@
   const MAX_SCALE = 2.5;
   const LONG_PRESS_MS = 450;
   const MOVE_THRESHOLD_PX = 8;
-  const TRIPLE_TAP_WINDOW_MS = 380;
+  const DOUBLE_TAP_WINDOW_MS = 360;
   const HOVER_EXPAND_MS = 550;
   const EDGE_SCROLL_MARGIN = 48;
   const EDGE_SCROLL_MAX_SPEED = 9;
@@ -95,12 +93,6 @@
   let lastPinchDist = 0;
   let lastPinchMid: { x: number; y: number } | null = null;
 
-  let tapTracker: {
-    nodeId: string;
-    count: number;
-    lastTime: number;
-    initialCollapsed: boolean;
-  } | null = null;
   let emptyTapTracker: { lastTime: number; x: number; y: number } | null = null;
   let oneFingerZoomState: {
     pointerId: number;
@@ -434,7 +426,7 @@
       if (!nodeId && emptyTapTracker) {
         const now = performance.now();
         if (
-          now - emptyTapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS &&
+          now - emptyTapTracker.lastTime <= DOUBLE_TAP_WINDOW_MS &&
           Math.hypot(e.clientX - emptyTapTracker.x, e.clientY - emptyTapTracker.y) <= 32
         ) {
           oneFingerZoomState = {
@@ -453,7 +445,6 @@
         timer = setTimeout(() => {
           if (pressState && pressState.pointerId === e.pointerId && !pressState.moved) {
             pressState.longPressTriggered = true;
-            tapTracker = null;
             if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
               navigator.vibrate(15);
             }
@@ -638,38 +629,8 @@
       ) {
         if (pressState.nodeId) {
           emptyTapTracker = null;
-          if (isMultiSelectMode) {
-            tapTracker = null;
-            onShortTapNode(pressState.nodeId);
-          } else {
-            const now = performance.now();
-            if (
-              tapTracker &&
-              tapTracker.nodeId === pressState.nodeId &&
-              now - tapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS
-            ) {
-              tapTracker.count += 1;
-              tapTracker.lastTime = now;
-            } else {
-              const tappedNode = findNodeById(root, pressState.nodeId);
-              tapTracker = {
-                nodeId: pressState.nodeId,
-                count: 1,
-                lastTime: now,
-                initialCollapsed: tappedNode ? tappedNode.collapsed : true,
-              };
-            }
-
-            if (tapTracker.count >= 3) {
-              const expandAll = tapTracker.initialCollapsed;
-              tapTracker = null;
-              onTripleTapNode(pressState.nodeId, expandAll);
-            } else {
-              onShortTapNode(pressState.nodeId);
-            }
-          }
+          onShortTapNode(pressState.nodeId);
         } else {
-          tapTracker = null;
           onClearSelection();
           emptyTapTracker = { lastTime: performance.now(), x: e.clientX, y: e.clientY };
         }
@@ -717,6 +678,17 @@
     scale = targetScale;
     panX = padX - b.minX * targetScale + (availW - b.width * targetScale) / 2;
     panY = padY - b.minY * targetScale + (availH - b.height * targetScale) / 2;
+  }
+
+  export function getCamera(): { panX: number; panY: number; scale: number } {
+    return { panX, panY, scale };
+  }
+
+  export function setCamera(cam: { panX: number; panY: number; scale: number }) {
+    cancelPanAnimation();
+    panX = cam.panX;
+    panY = cam.panY;
+    scale = clampScale(cam.scale);
   }
 
   export async function centerOnNode(nodeId: string) {
@@ -822,13 +794,7 @@
               +{item.hiddenCount}
             </span>
           {/if}
-          {#if dragState?.hasDragged && dragState.betweenTarget}
-      <div
-        class="insert-indicator"
-        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
-      ></div>
-    {/if}
-  </div>
+        </div>
         <button
           type="button"
           data-node-menu="true"
@@ -842,13 +808,7 @@
         >
           ⋯
         </button>
-        {#if dragState?.hasDragged && dragState.betweenTarget}
-      <div
-        class="insert-indicator"
-        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
-      ></div>
-    {/if}
-  </div>
+      </div>
     {/each}
     {#if dragState?.hasDragged && dragState.betweenTarget}
       <div
@@ -864,28 +824,14 @@
       style="transform: translate3d({dragState.clientX}px, {dragState.clientY - 54}px, 0) translateX(-50%);"
     >
       {dragState.label}
-      {#if dragState?.hasDragged && dragState.betweenTarget}
-      <div
-        class="insert-indicator"
-        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
-      ></div>
-    {/if}
-  </div>
+    </div>
   {/if}
 
-  <div class={['gesture-hint', isMultiSelectMode && 'is-multi']}>
-    {#if isMultiSelectMode}
-      Mehrfachauswahl · Tippen: Wählen · Tippen andere Ebene: Ende · Halten+Ziehen: Verschieben
-    {:else}
-      Tippen: Wählen · Nochmal tippen: Auf/Zu · 3× Tippen: Ast komplett · Halten: Mehrfachauswahl/Ziehen
-    {/if}
-    {#if dragState?.hasDragged && dragState.betweenTarget}
-      <div
-        class="insert-indicator"
-        style="transform: translate3d({dragState.betweenTarget.lineX}px, {dragState.betweenTarget.lineY}px, 0); width: {dragState.betweenTarget.lineWidth}px;"
-      ></div>
-    {/if}
-  </div>
+  {#if selectedNodeIds.length === 0 && !isMultiSelectMode}
+    <div class="gesture-hint">
+      Tippen: Wählen/Klappen · Halten: Mehrfach/Ziehen · 2× Fläche: Zoom
+    </div>
+  {/if}
 </div>
 
 <style>

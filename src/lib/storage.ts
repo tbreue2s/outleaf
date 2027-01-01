@@ -12,6 +12,7 @@ export interface PersistedState {
 const GUIDE_MARKDOWN = `Outleaf – Anleitung
 - Navigation & Zoom
   - 1 Finger ziehen: Mindmap verschieben
+  - 1 Finger Doppeltippen + hoch/runter ziehen: Ein-Finger-Zoom
   - 2 Finger: Rein- und rauszoomen (Pinch-to-Zoom)
   - Button ⌖: Ansicht zentrieren
 - Auf- & Zuklappen

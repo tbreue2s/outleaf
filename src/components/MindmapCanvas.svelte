@@ -102,6 +102,13 @@
     initialCollapsed: boolean;
   } | null = null;
   let emptyTapTracker: { lastTime: number; x: number; y: number } | null = null;
+  let oneFingerZoomState: {
+    pointerId: number;
+    anchorX: number;
+    anchorY: number;
+    lastY: number;
+    hasMoved: boolean;
+  } | null = null;
 
   let pressState: {
     pointerId: number;
@@ -397,6 +404,7 @@
       clearHoverExpandTimer();
       stopEdgeScroll();
       emptyTapTracker = null;
+      oneFingerZoomState = null;
       if (dragState) {
         restoreTempExpanded(null);
         dragState = null;
@@ -421,6 +429,25 @@
 
       const nodeId = nodeEl?.dataset.nodeId ?? null;
       let timer: ReturnType<typeof setTimeout> | null = null;
+
+      // Double-tap + swipe on empty canvas space -> 1-finger zoom
+      if (!nodeId && emptyTapTracker) {
+        const now = performance.now();
+        if (
+          now - emptyTapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS &&
+          Math.hypot(e.clientX - emptyTapTracker.x, e.clientY - emptyTapTracker.y) <= 32
+        ) {
+          oneFingerZoomState = {
+            pointerId: e.pointerId,
+            anchorX: emptyTapTracker.x,
+            anchorY: emptyTapTracker.y,
+            lastY: e.clientY,
+            hasMoved: false,
+          };
+          emptyTapTracker = null;
+          return;
+        }
+      }
 
       if (nodeId) {
         timer = setTimeout(() => {
@@ -502,6 +529,22 @@
     }
 
     if (activePointers.size === 1) {
+      if (oneFingerZoomState && oneFingerZoomState.pointerId === e.pointerId) {
+        const stepDy = e.clientY - oneFingerZoomState.lastY;
+        oneFingerZoomState.lastY = e.clientY;
+        if (
+          !oneFingerZoomState.hasMoved &&
+          Math.abs(e.clientY - oneFingerZoomState.anchorY) > 4
+        ) {
+          oneFingerZoomState.hasMoved = true;
+        }
+        if (oneFingerZoomState.hasMoved && stepDy !== 0) {
+          const factor = Math.exp(stepDy * 0.007);
+          zoomAtPoint(oneFingerZoomState.anchorX, oneFingerZoomState.anchorY, factor);
+        }
+        return;
+      }
+
       if (dragState && dragState.pointerId === e.pointerId) {
         dragState.clientX = e.clientX;
         dragState.clientY = e.clientY;
@@ -545,6 +588,15 @@
     if (activePointers.size < 2) {
       lastPinchDist = 0;
       lastPinchMid = null;
+    }
+
+    if (oneFingerZoomState && oneFingerZoomState.pointerId === e.pointerId) {
+      const finishedZoom = oneFingerZoomState;
+      oneFingerZoomState = null;
+      if (!finishedZoom.hasMoved) {
+        zoomAtPoint(finishedZoom.anchorX, finishedZoom.anchorY, 1.35);
+      }
+      return;
     }
 
     if (dragState && dragState.pointerId === e.pointerId) {
@@ -619,17 +671,7 @@
         } else {
           tapTracker = null;
           onClearSelection();
-          const now = performance.now();
-          if (
-            emptyTapTracker &&
-            now - emptyTapTracker.lastTime <= TRIPLE_TAP_WINDOW_MS &&
-            Math.hypot(e.clientX - emptyTapTracker.x, e.clientY - emptyTapTracker.y) <= 32
-          ) {
-            emptyTapTracker = null;
-            zoomAtPoint(e.clientX, e.clientY, 1.35);
-          } else {
-            emptyTapTracker = { lastTime: now, x: e.clientX, y: e.clientY };
-          }
+          emptyTapTracker = { lastTime: performance.now(), x: e.clientX, y: e.clientY };
         }
       }
       pressState = null;

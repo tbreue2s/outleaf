@@ -1358,8 +1358,9 @@
             type="button"
             class="pop-item"
             onclick={() => {
+              const target = popNode;
               popoverState = null;
-              handleBranchExpandOrCollapse(popNode.collapsed, [popNode.id]);
+              handleBranchExpandOrCollapse(target.collapsed, [target.id]);
             }}
           >
             <span class="pop-icon">⇅</span><span>Ast {popNode.collapsed ? 'auf' : 'zu'}</span>
@@ -1370,8 +1371,9 @@
             type="button"
             class="pop-item"
             onclick={() => {
+              const targetId = popNode.id;
               popoverState = null;
-              enterFocusMode(popNode.id);
+              enterFocusMode(targetId);
             }}
           >
             <span class="pop-icon">◎</span><span>Fokus</span>
@@ -1381,8 +1383,9 @@
           type="button"
           class="pop-item"
           onclick={() => {
-            void copyMarkdownNodes([popNode]);
+            const target = popNode;
             popoverState = null;
+            void copyMarkdownNodes([target]);
           }}
         >
           <span class="pop-icon">❐</span><span>Kopieren (Markdown)</span>
@@ -1392,8 +1395,9 @@
           class="pop-item"
           disabled={isPopRoot}
           onclick={() => {
-            void cutMarkdownNodes([popNode]);
+            const target = popNode;
             popoverState = null;
+            void cutMarkdownNodes([target]);
           }}
         >
           <span class="pop-icon">✂</span><span>Ausschneiden (Markdown)</span>
@@ -1402,8 +1406,9 @@
           type="button"
           class="pop-item"
           onclick={() => {
+            const target = popNode;
             popoverState = null;
-            void pasteMarkdownAtNode(popNode, 'add-child');
+            void pasteMarkdownAtNode(target, 'add-child');
           }}
         >
           <span class="pop-icon">📋</span><span>Einfügen (Markdown)</span>
@@ -1412,8 +1417,9 @@
           type="button"
           class="pop-item"
           onclick={() => {
+            const target = popNode;
             popoverState = null;
-            importTargetNode = popNode;
+            importTargetNode = target;
           }}
         >
           <span class="pop-icon">📥</span><span>Markdown-Dialog…</span>
@@ -1422,8 +1428,9 @@
           type="button"
           class="pop-item"
           onclick={() => {
+            const targetId = popNode.id;
             popoverState = null;
-            selectedNodeIds = [popNode.id];
+            selectedNodeIds = [targetId];
             isMultiSelectMode = true;
           }}
         >
@@ -1434,8 +1441,9 @@
           class="pop-item danger"
           disabled={isPopRoot}
           onclick={() => {
+            const target = popNode;
             popoverState = null;
-            deleteSpecificNodes([popNode]);
+            deleteSpecificNodes([target]);
           }}
         >
           <span class="pop-icon">🗑</span><span>Löschen</span>

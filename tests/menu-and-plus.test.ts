@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mount, tick, unmount } from 'svelte';
+import App from '../src/App.svelte';
+
+function installDomMocks() {
+  if (!globalThis.ResizeObserver) {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+  }
+  if (!Element.prototype.animate) {
+    Element.prototype.animate = (() => ({ cancel: () => {} })) as unknown as typeof Element.prototype.animate;
+  }
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 390,
+    bottom: 844,
+    width: 390,
+    height: 844,
+    toJSON: () => ({}),
+  });
+}
+
+async function flush() {
+  await tick();
+  await new Promise((r) => setTimeout(r, 0));
+  await tick();
+}
+
+describe('App UI: + button and ... menu items', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    installDomMocks();
+  });
+
+  it('opens create sheet when clicking + on root, parent, and child nodes', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const app = mount(App, { target });
+    await flush();
+
+    // Expand root so level-1 parent nodes become visible
+    const expandAllBtn = target.querySelector('button[aria-label="Alle aufklappen"]') as HTMLButtonElement;
+    expect(expandAllBtn).toBeTruthy();
+    expandAllBtn.click();
+    await flush();
+
+    const nodes = Array.from(target.querySelectorAll('.mindmap-node')) as HTMLElement[];
+    expect(nodes.length).toBeGreaterThan(2);
+
+    const parentNode = nodes.find((n) => n.classList.contains('has-children') && !n.classList.contains('is-root'));
+    const childNode = nodes.find((n) => !n.classList.contains('has-children') && !n.classList.contains('is-root'));
+    expect(parentNode).toBeTruthy();
+    expect(childNode).toBeTruthy();
+
+    // Select parent node by tapping it
+    parentNode!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, button: 0 }));
+    parentNode!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, button: 0 }));
+    await flush();
+
+    const parentPlus = parentNode!.querySelector('.corner-action-btn.plus') as HTMLButtonElement;
+    expect(parentPlus).toBeTruthy();
+    parentPlus.click();
+    await flush();
+
+    expect(target.querySelector('#node-edit-title')?.textContent).toBe('Neues Kind');
+    (target.querySelector('button[aria-label="Schließen"]') as HTMLButtonElement).click();
+    await flush();
+
+    // Select child node and click +
+    childNode!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2, button: 0 }));
+    childNode!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 2, button: 0 }));
+    await flush();
+
+    const childPlus = childNode!.querySelector('.corner-action-btn.plus') as HTMLButtonElement;
+    expect(childPlus).toBeTruthy();
+    childPlus.click();
+    await flush();
+
+    expect(target.querySelector('#node-edit-title')?.textContent).toBe('Neues Kind');
+    unmount(app);
+    target.remove();
+  });
+
+  it('executes every ... menu item including deleting nodes with and without children', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const app = mount(App, { target });
+    await flush();
+
+    // Expand all nodes
+    (target.querySelector('button[aria-label="Alle aufklappen"]') as HTMLButtonElement).click();
+    await flush();
+
+    const getNodes = () => Array.from(target.querySelectorAll('.mindmap-node')) as HTMLElement[];
+    const initialCount = getNodes().length;
+    expect(initialCount).toBeGreaterThan(3);
+
+    const openMenuFor = async (nodeEl: HTMLElement) => {
+      if (!nodeEl.classList.contains('is-selected')) {
+        nodeEl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 10, button: 0 }));
+        nodeEl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 10, button: 0 }));
+        await flush();
+      }
+      const moreBtn = nodeEl.querySelector('.corner-action-btn.more') as HTMLButtonElement;
+      expect(moreBtn).toBeTruthy();
+      moreBtn.click();
+      await flush();
+      const popover = target.querySelector('.node-popover') as HTMLElement;
+      expect(popover).toBeTruthy();
+      return popover;
+    };
+
+    const clickMenuItem = async (popover: HTMLElement, label: string) => {
+      const btn = Array.from(popover.querySelectorAll('.pop-item')).find((el) =>
+        el.textContent?.includes(label),
+      ) as HTMLButtonElement | undefined;
+      expect(btn, `Menu item "${label}" should exist`).toBeTruthy();
+      expect(btn!.disabled, `Menu item "${label}" should be enabled`).toBe(false);
+      btn!.click();
+      await flush();
+    };
+
+    // 1. Delete a leaf node (without children) via ... menu
+    const leaf = getNodes().find((n) => !n.classList.contains('has-children') && !n.classList.contains('is-root'))!;
+    expect(leaf).toBeTruthy();
+    const leafId = leaf.dataset.nodeId;
+    let pop = await openMenuFor(leaf);
+    await clickMenuItem(pop, 'Löschen');
+    expect(getNodes().some((n) => n.dataset.nodeId === leafId)).toBe(false);
+
+    // 2. Delete a parent node (with children) via ... menu
+    const parent = getNodes().find((n) => n.classList.contains('has-children') && !n.classList.contains('is-root'))!;
+    expect(parent).toBeTruthy();
+    const parentId = parent.dataset.nodeId;
+    const countBeforeParentDelete = getNodes().length;
+    pop = await openMenuFor(parent);
+    await clickMenuItem(pop, 'Löschen');
+    expect(getNodes().some((n) => n.dataset.nodeId === parentId)).toBe(false);
+    expect(getNodes().length).toBeLessThan(countBeforeParentDelete - 1);
+
+    // Undo parent delete so we can test all other menu items on it
+    (target.querySelector('button[aria-label="Rückgängig"]') as HTMLButtonElement).click();
+    await flush();
+    const restoredParent = getNodes().find((n) => n.dataset.nodeId === parentId)!;
+    expect(restoredParent).toBeTruthy();
+
+    // 3. Kind, Drüber, Drunter, Bearbeiten
+    for (const [label, expectedTitle] of [
+      ['Kind', 'Neues Kind'],
+      ['Drüber', 'Neuer Knoten drüber'],
+      ['Drunter', 'Neuer Knoten drunter'],
+      ['Bearbeiten', 'Knoten bearbeiten'],
+    ] as const) {
+      pop = await openMenuFor(restoredParent);
+      await clickMenuItem(pop, label);
+      expect(target.querySelector('#node-edit-title')?.textContent).toBe(expectedTitle);
+      (target.querySelector('button[aria-label="Schließen"]') as HTMLButtonElement).click();
+      await flush();
+    }
+
+    // 4. Ast zu / Ast auf
+    pop = await openMenuFor(restoredParent);
+    await clickMenuItem(pop, 'Ast zu');
+    pop = await openMenuFor(restoredParent);
+    await clickMenuItem(pop, 'Ast auf');
+
+    // 5. Fokus & Beenden
+    pop = await openMenuFor(restoredParent);
+    await clickMenuItem(pop, 'Fokus');
+    expect(target.querySelector('.focus-banner')).toBeTruthy();
+    (target.querySelector('.focus-exit-btn') as HTMLButtonElement).click();
+    await flush();
+
+    // 6. Kopieren, Einfügen, Markdown-Dialog, Auswählen
+    const targetNode = getNodes().find((n) => n.dataset.nodeId === parentId)!;
+    pop = await openMenuFor(targetNode);
+    await clickMenuItem(pop, 'Kopieren (Markdown)');
+
+    pop = await openMenuFor(targetNode);
+    await clickMenuItem(pop, 'Einfügen (Markdown)');
+
+    pop = await openMenuFor(targetNode);
+    await clickMenuItem(pop, 'Markdown-Dialog');
+    expect(target.querySelector('.modal-card')).toBeTruthy();
+    (target.querySelector('button[aria-label="Schließen"]') as HTMLButtonElement).click();
+    await flush();
+
+    pop = await openMenuFor(targetNode);
+    await clickMenuItem(pop, 'Auswählen');
+    expect(target.querySelector('.bottom-context-bar')).toBeTruthy();
+
+    unmount(app);
+    target.remove();
+  });
+});

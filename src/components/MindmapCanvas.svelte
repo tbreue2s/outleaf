@@ -1186,7 +1186,7 @@
   }
 
   .mindmap-node.is-selected {
-    z-index: 10;
+    z-index: 30;
     box-shadow:
       0 0 0 3px rgba(15, 118, 110, 0.36),
       0 4px 14px rgba(15, 23, 42, 0.12);
@@ -1291,6 +1291,13 @@
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
+  }
+
+  .corner-action-btn::before {
+    content: '';
+    position: absolute;
+    inset: -0.55em;
+    border-radius: 999px;
   }
 
   .corner-action-btn.more {

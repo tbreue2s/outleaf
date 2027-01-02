@@ -43,6 +43,13 @@
     activeMode === 'add-child' ? 'Unter' : activeMode === 'add-above' ? 'Über' : 'Unterhalb von',
   );
 
+  const openedAt = performance.now();
+
+  function handleBackdropClick() {
+    if (performance.now() - openedAt < 350) return;
+    onClose();
+  }
+
   onMount(() => {
     requestAnimationFrame(() => {
       inputEl?.focus();
@@ -77,7 +84,7 @@
   }
 </script>
 
-<div class="modal-backdrop" role="presentation" onclick={onClose}>
+<div class="modal-backdrop" role="presentation" onclick={handleBackdropClick}>
   <div
     class="modal-card"
     role="dialog"

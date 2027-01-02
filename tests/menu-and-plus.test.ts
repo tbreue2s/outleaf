@@ -84,6 +84,23 @@ describe('App UI: + button and ... menu items', () => {
     await flush();
 
     expect(target.querySelector('#node-edit-title')?.textContent).toBe('Neues Kind');
+    (target.querySelector('button[aria-label="Schließen"]') as HTMLButtonElement).click();
+    await flush();
+
+    // Simulate real pointerdown -> pointerup -> trailing ghost click on modal-backdrop
+    parentNode!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 3, button: 0 }));
+    parentNode!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 3, button: 0 }));
+    await flush();
+    const pPlus = parentNode!.querySelector('.corner-action-btn.plus') as HTMLButtonElement;
+    pPlus.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 4, button: 0 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 4, button: 0 }));
+    await flush();
+    const backdrop = target.querySelector('.modal-backdrop') as HTMLElement | null;
+    expect(backdrop).toBeTruthy();
+    backdrop!.click();
+    await flush();
+    expect(target.querySelector('#node-edit-title')?.textContent).toBe('Neues Kind');
+
     unmount(app);
     target.remove();
   });

@@ -105,7 +105,6 @@
   let hoverExpandTimer: ReturnType<typeof setTimeout> | null = null;
   let hoveredCollapsedId: string | null = null;
   const tempExpandedIds = new Set<string>();
-  let lastTempExpandAnchor: { nodeId: string; x: number; y: number } | null = null;
 
   let edgeScrollFrame: number | null = null;
   let edgeScrollVx = 0;
@@ -218,7 +217,7 @@
     }
   }
 
-  function pruneTempExpanded(keepTargetAndAncestorsId: string | null) {
+  function restoreTempExpanded(keepTargetAndAncestorsId: string | null) {
     if (tempExpandedIds.size === 0) return;
 
     const keepIds = new Set<string>();
@@ -239,17 +238,11 @@
       collectAncestors(root, keepTargetAndAncestorsId, []);
     }
 
-    for (const id of Array.from(tempExpandedIds)) {
+    for (const id of tempExpandedIds) {
       if (!keepIds.has(id)) {
-        tempExpandedIds.delete(id);
         onTempExpandNode(id, true);
       }
     }
-  }
-
-  function restoreTempExpanded(keepTargetAndAncestorsId: string | null) {
-    lastTempExpandAnchor = null;
-    pruneTempExpanded(keepTargetAndAncestorsId);
     tempExpandedIds.clear();
   }
 
@@ -320,31 +313,15 @@
     return null;
   }
 
-  function updateDropTargetFromCoords(
-    clientX: number,
-    clientY: number,
-    userMovedPointer = false,
-  ) {
+  function updateDropTargetFromCoords(clientX: number, clientY: number) {
     if (!dragState) return;
     const dragIds = new Set(dragState.nodeIds);
-
-    const canPruneAnchor =
-      userMovedPointer &&
-      (!lastTempExpandAnchor ||
-        Math.hypot(clientX - lastTempExpandAnchor.x, clientY - lastTempExpandAnchor.y) > 14);
-
-    if (canPruneAnchor && lastTempExpandAnchor) {
-      lastTempExpandAnchor = null;
-    }
 
     const between = findBetweenTarget(clientX, clientY, dragIds);
     if (between) {
       dragState.betweenTarget = between;
       dragState.dropTargetId = null;
       clearHoverExpandTimer();
-      if (canPruneAnchor) {
-        pruneTempExpanded(between.parentId);
-      }
       return;
     }
 
@@ -365,9 +342,6 @@
     }
 
     dragState.dropTargetId = foundId;
-    if (canPruneAnchor) {
-      pruneTempExpanded(foundId);
-    }
 
     if (foundId) {
       const hoveredNode = findNodeById(root, foundId);
@@ -379,11 +353,6 @@
           hoverExpandTimer = setTimeout(() => {
             if (dragState?.hasDragged && dragState.dropTargetId === targetId) {
               tempExpandedIds.add(targetId);
-              lastTempExpandAnchor = {
-                nodeId: targetId,
-                x: dragState.clientX,
-                y: dragState.clientY,
-              };
               onTempExpandNode(targetId, false);
             }
             hoverExpandTimer = null;
@@ -397,11 +366,11 @@
     }
   }
 
+  let plusHandledAt = 0;
+
   function handlePlusPointerDown(e: PointerEvent, nodeId: string) {
     e.stopPropagation();
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    const targetEl = e.currentTarget as HTMLElement;
-    targetEl.setPointerCapture?.(e.pointerId);
 
     clearPlusTimer();
     const timer = setTimeout(() => {
@@ -412,6 +381,7 @@
         }
         if (nodeId === root.id) {
           plusPressState = null;
+          plusHandledAt = performance.now();
           onOpenCreateSheet(nodeId, 'add-child');
           return;
         }
@@ -462,6 +432,7 @@
       const slotId = plusMenu.activeSlotId;
       const nodeId = plusMenu.nodeId;
       plusPressState = null;
+      plusHandledAt = performance.now();
       if (slotId) {
         plusMenu = null;
         onOpenCreateSheet(nodeId, slotId === 'above' ? 'add-above' : 'add-below');
@@ -474,11 +445,23 @@
     if (plusPressState && plusPressState.pointerId === e.pointerId && !plusPressState.triggered) {
       const nodeId = plusPressState.nodeId;
       plusPressState = null;
+      plusHandledAt = performance.now();
       onOpenCreateSheet(nodeId, 'add-child');
       return;
     }
 
     plusPressState = null;
+  }
+
+  function handlePlusClick(e: MouseEvent, nodeId: string) {
+    e.stopPropagation();
+    if (performance.now() - plusHandledAt < 400) {
+      return;
+    }
+    if (plusMenu) return;
+    clearPlusTimer();
+    plusPressState = null;
+    onOpenCreateSheet(nodeId, 'add-child');
   }
 
   function cancelPanAnimation() {
@@ -687,7 +670,7 @@
           }
         }
         if (dragState.hasDragged) {
-          updateDropTargetFromCoords(e.clientX, e.clientY, dx !== 0 || dy !== 0);
+          updateDropTargetFromCoords(e.clientX, e.clientY);
           updateEdgeScrollVelocity(e.clientX, e.clientY);
         }
         return;
@@ -988,6 +971,7 @@
             class="corner-action-btn plus"
             data-node-action-btn="true"
             aria-label="Knoten anlegen (kurz: Kind, halten: Drüber/Drunter)"
+            onclick={(e) => handlePlusClick(e, item.node.id)}
             onpointerdown={(e) => handlePlusPointerDown(e, item.node.id)}
             onpointermove={handlePlusPointerMove}
             onpointerup={handlePlusPointerUp}

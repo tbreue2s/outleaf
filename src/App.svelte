@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import DeleteMapModal from './components/DeleteMapModal.svelte';
+  import DriveSyncModal from './components/DriveSyncModal.svelte';
   import MapManagerModal from './components/MapManagerModal.svelte';
   import MindmapCanvas from './components/MindmapCanvas.svelte';
   import NewMapModal from './components/NewMapModal.svelte';
   import NodeEditModal, { type NodeEditMode } from './components/NodeEditModal.svelte';
   import SaveFileModal from './components/SaveFileModal.svelte';
   import { copyTextToClipboard, readTextFromClipboard } from './lib/clipboard';
+  import { saveDriveSyncMeta, type DriveFileSummary } from './lib/gdrive';
   import {
     canRemoveFileHandle,
     pickOpenFileHandle,
@@ -68,6 +70,8 @@
 
   let showNewMapModal = $state(false);
   let showMapManager = $state(false);
+  let showDriveSyncModal = $state(false);
+  let driveAccessToken = $state<string | null>(null);
   let saveTargetMap: Mindmap | null = $state(null);
   let deleteTargetMap: Mindmap | null = $state(null);
   let editModalState: { mode: NodeEditMode; node: TreeNode } | null = $state(null);
@@ -1055,6 +1059,37 @@
     }
   }
 
+  function handleApplyRemoteToActiveMap(parsed: ParseResult, title: string) {
+    if (!activeMap) return;
+    pushTreeUndo(`Google Drive-Version „${title}“ übernehmen`);
+    const nextTitle = activeMap.id === GUIDE_MAP_ID ? activeMap.title : title || parsed.root.text;
+    maps = maps.map((m) =>
+      m.id === activeMap.id
+        ? { ...m, title: nextTitle, root: parsed.root, updatedAt: Date.now() }
+        : m,
+    );
+    selectedNodeIds = [parsed.root.id];
+    persist();
+    showToast(`„${nextTitle}“ von Google Drive übernommen`, { showUndo: true });
+    requestAnimationFrame(() => void canvasRef?.fitToView());
+  }
+
+  function handleImportDriveMap(
+    parsed: ParseResult,
+    file: DriveFileSummary,
+    contentHash: string,
+  ) {
+    const created = handleCreateMap(parsed);
+    saveDriveSyncMeta(created.id, {
+      fileId: file.id,
+      fileName: file.name,
+      lastSyncedHash: contentHash,
+      lastSyncedAt: Date.now(),
+      remoteModifiedTime: file.modifiedTime,
+    });
+    showToast(`„${created.title}“ von Google Drive geöffnet`);
+  }
+
   function handleGlobalKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && popoverState) {
       popoverState = null;
@@ -1074,6 +1109,7 @@
       showMapManager ||
       saveTargetMap ||
       deleteTargetMap ||
+      showDriveSyncModal ||
       editModalState ||
       popoverState
     ) {
@@ -1520,6 +1556,18 @@
       onSaveMapLocal={handleSaveMapLocal}
       onOpenNew={() => (showNewMapModal = true)}
       onOpenLocal={handleOpenLocalFileClick}
+      onOpenDriveSync={() => (showDriveSyncModal = true)}
+    />
+  {/if}
+
+  {#if showDriveSyncModal}
+    <DriveSyncModal
+      {activeMap}
+      accessToken={driveAccessToken}
+      onTokenChange={(t) => (driveAccessToken = t)}
+      onClose={() => (showDriveSyncModal = false)}
+      onApplyRemoteToActiveMap={handleApplyRemoteToActiveMap}
+      onImportDriveMap={handleImportDriveMap}
     />
   {/if}
 

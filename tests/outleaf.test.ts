@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeFitCamera, computeTreeLayout, findDragBetweenTarget } from '../src/lib/layout';
+import { computeSyncDecision, hashMarkdownContent } from '../src/lib/gdrive';
 import {
   exportNodesAsMarkdown,
   exportSubtreeAsMarkdown,
@@ -629,5 +630,45 @@ describe('Search, Temporary Expand & Focus Helpers', () => {
       dragged,
     );
     expect(belowBottomChild?.parentId).toBe(root.id);
+  });
+
+  it('detects upload, download, up-to-date, and conflict states for Google Drive sync', () => {
+    const base = 'Root\n- Item A';
+    const baseHash = hashMarkdownContent(base);
+
+    expect(
+      computeSyncDecision({ localMarkdown: base, remoteMarkdown: null, lastSyncedHash: null }),
+    ).toBe('upload');
+    expect(
+      computeSyncDecision({ localMarkdown: base, remoteMarkdown: base, lastSyncedHash: baseHash }),
+    ).toBe('up-to-date');
+    expect(
+      computeSyncDecision({
+        localMarkdown: 'Root\n- Item A\n- Item B',
+        remoteMarkdown: base,
+        lastSyncedHash: baseHash,
+      }),
+    ).toBe('upload');
+    expect(
+      computeSyncDecision({
+        localMarkdown: base,
+        remoteMarkdown: 'Root\n- Item A\n- Remote B',
+        lastSyncedHash: baseHash,
+      }),
+    ).toBe('download');
+    expect(
+      computeSyncDecision({
+        localMarkdown: 'Root\n- Local B',
+        remoteMarkdown: 'Root\n- Remote B',
+        lastSyncedHash: baseHash,
+      }),
+    ).toBe('conflict');
+    expect(
+      computeSyncDecision({
+        localMarkdown: 'Root\n- Local B',
+        remoteMarkdown: 'Root\n- Remote B',
+        lastSyncedHash: null,
+      }),
+    ).toBe('conflict');
   });
 });

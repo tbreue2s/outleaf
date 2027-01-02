@@ -13,6 +13,7 @@
     onSaveMapLocal: (map: Mindmap) => void;
     onOpenNew: () => void;
     onOpenLocal: () => void;
+    onOpenDriveSync: () => void;
   }
 
   let {
@@ -25,6 +26,7 @@
     onSaveMapLocal,
     onOpenNew,
     onOpenLocal,
+    onOpenDriveSync,
   }: Props = $props();
 
   let editingId: string | null = $state(null);
@@ -108,6 +110,17 @@
           📂 Datei öffnen
         </button>
       </div>
+
+      <button
+        type="button"
+        class="btn-secondary drive-sync-btn"
+        onclick={() => {
+          onClose();
+          onOpenDriveSync();
+        }}
+      >
+        ☁️ Google Drive Sync
+      </button>
 
       <div class="map-list">
         {#each maps as map (map.id)}
@@ -199,6 +212,13 @@
   .file-btn {
     padding: 8px 10px;
     font-size: 14px;
+  }
+
+  .drive-sync-btn {
+    width: 100%;
+    min-height: 44px;
+    font-size: 14px;
+    font-weight: 700;
   }
 
   .map-list {

@@ -545,7 +545,7 @@
 
     const md = exportNodesAsMarkdown(valid);
     lastCopiedMarkdown = md;
-    await copyTextToClipboard(md);
+    const ok = await copyTextToClipboard(md);
 
     const count = valid.length;
     pushTreeUndo(count === 1 ? `„${valid[0].text}“ ausschneiden` : `${count} Knoten ausschneiden`);
@@ -553,9 +553,16 @@
     updateActiveRoot((root) => deleteNodesByIds(root, ids));
     selectedNodeIds = [];
     isMultiSelectMode = false;
-    showToast(count === 1 ? `„${valid[0].text}“ ausgeschnitten` : `${count} Knoten ausgeschnitten`, {
-      showUndo: true,
-    });
+    showToast(
+      ok
+        ? count === 1
+          ? `„${valid[0].text}“ als Markdown ausgeschnitten`
+          : `${count} Knoten als Markdown ausgeschnitten`
+        : count === 1
+          ? `„${valid[0].text}“ im App-Speicher ausgeschnitten`
+          : `${count} Knoten im App-Speicher ausgeschnitten`,
+      { showUndo: true },
+    );
   }
 
   async function resolveClipboardMarkdownNodes(): Promise<TreeNode[] | null> {
@@ -1353,7 +1360,7 @@
             void cutMarkdownNodes([popNode]);
           }}
         >
-          <span class="pop-icon">✂</span><span>Ausschneiden</span>
+          <span class="pop-icon">✂</span><span>Ausschneiden (Markdown)</span>
         </button>
         <button
           type="button"

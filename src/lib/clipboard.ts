@@ -1,13 +1,4 @@
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback below
-    }
-  }
-
+function execCommandCopy(text: string): boolean {
   if (typeof document === 'undefined') {
     return false;
   }
@@ -15,6 +6,7 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   const textarea = document.createElement('textarea');
   textarea.value = text;
   textarea.setAttribute('readonly', '');
+  textarea.inputMode = 'none';
   textarea.style.position = 'fixed';
   textarea.style.top = '0';
   textarea.style.left = '0';
@@ -49,6 +41,27 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     selection.addRange(prevRange);
   }
   return ok;
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  const writePromise =
+    typeof navigator !== 'undefined' && navigator.clipboard?.writeText
+      ? navigator.clipboard.writeText(text)
+      : null;
+
+  // Execute execCommand synchronously while user gesture activation is still valid
+  const syncOk = execCommandCopy(text);
+
+  if (writePromise) {
+    try {
+      await writePromise;
+      return true;
+    } catch {
+      return syncOk;
+    }
+  }
+
+  return syncOk;
 }
 
 export async function readTextFromClipboard(): Promise<string | null> {

@@ -63,11 +63,6 @@
 
   const selectedSet = $derived(new Set(selectedNodeIds));
 
-  const activeNodeLayout = $derived.by(() => {
-    if (isMultiSelectMode || selectedNodeIds.length !== 1) return null;
-    return layout.nodes.find((n) => n.node.id === selectedNodeIds[0]) ?? null;
-  });
-
   // + Button 2-slot vertical swipe menu state
   interface PlusMenuState {
     pointerId: number;
@@ -973,6 +968,35 @@
             </span>
           {/if}
         </div>
+
+        {#if !isMultiSelectMode && selectedNodeIds.length === 1 && selectedSet.has(item.node.id) && !dragState?.hasDragged}
+          <button
+            type="button"
+            class="corner-action-btn more"
+            data-node-action-btn="true"
+            aria-label="Knoten-Menü öffnen"
+            onclick={(e) => {
+              e.stopPropagation();
+              onOpenNodePopover(item.node, { x: e.clientX, y: e.clientY });
+            }}
+            onpointerdown={(e) => e.stopPropagation()}
+          >
+            ⋯
+          </button>
+          <button
+            type="button"
+            class="corner-action-btn plus"
+            data-node-action-btn="true"
+            aria-label="Knoten anlegen (kurz: Kind, halten: Drüber/Drunter)"
+            onpointerdown={(e) => handlePlusPointerDown(e, item.node.id)}
+            onpointermove={handlePlusPointerMove}
+            onpointerup={handlePlusPointerUp}
+            onpointercancel={handlePlusPointerUp}
+            oncontextmenu={(e) => e.preventDefault()}
+          >
+            +
+          </button>
+        {/if}
       </div>
     {/each}
 
@@ -983,41 +1007,6 @@
       ></div>
     {/if}
   </div>
-
-  {#if activeNodeLayout && !dragState?.hasDragged}
-    {@const screenX = panX + (activeNodeLayout.x + activeNodeLayout.width) * scale + 10}
-    {@const screenY = panY + (activeNodeLayout.y + activeNodeLayout.height / 2) * scale}
-    <div
-      class="node-floating-actions"
-      data-node-action-btn="true"
-      style="transform: translate3d({screenX}px, {screenY}px, 0) translateY(-50%);"
-    >
-      <button
-        type="button"
-        class="floating-action-btn plus"
-        aria-label="Knoten anlegen (kurz: Kind, halten: Drüber/Drunter)"
-        onpointerdown={(e) => handlePlusPointerDown(e, activeNodeLayout.node.id)}
-        onpointermove={handlePlusPointerMove}
-        onpointerup={handlePlusPointerUp}
-        onpointercancel={handlePlusPointerUp}
-        oncontextmenu={(e) => e.preventDefault()}
-      >
-        +
-      </button>
-      <button
-        type="button"
-        class="floating-action-btn more"
-        aria-label="Knoten-Menü öffnen"
-        onclick={(e) => {
-          e.stopPropagation();
-          onOpenNodePopover(activeNodeLayout.node, { x: e.clientX, y: e.clientY });
-        }}
-        onpointerdown={(e) => e.stopPropagation()}
-      >
-        ⋯
-      </button>
-    </div>
-  {/if}
 
   {#if plusMenu}
     <div class="plus-menu-overlay" data-plus-menu="true">
@@ -1121,39 +1110,47 @@
     box-shadow: 0 4px 14px rgba(15, 118, 110, 0.25);
   }
 
-  .mindmap-node.depth-0 .node-text {
+  .mindmap-node.depth-0 {
     font-size: 20px;
+  }
+
+  .mindmap-node.depth-0 .node-text {
+    font-size: 1em;
     line-height: 1.3;
   }
 
   .mindmap-node.depth-1 {
+    font-size: 17px;
     color: var(--accent);
     font-weight: 600;
   }
 
   .mindmap-node.depth-1 .node-text {
-    font-size: 17px;
+    font-size: 1em;
   }
 
   .mindmap-node.depth-2 {
+    font-size: 15.5px;
     color: var(--accent);
     font-weight: 600;
   }
 
   .mindmap-node.depth-2 .node-text {
-    font-size: 15.5px;
+    font-size: 1em;
   }
 
   .mindmap-node.depth-3 {
+    font-size: 14.5px;
     color: var(--accent);
     font-weight: 500;
   }
 
   .mindmap-node.depth-3 .node-text {
-    font-size: 14.5px;
+    font-size: 1em;
   }
 
   .mindmap-node.depth-4 {
+    font-size: 14px;
     color: #000000;
     font-weight: 400;
     border-color: #cbd5e1;
@@ -1161,7 +1158,7 @@
   }
 
   .mindmap-node.depth-4 .node-text {
-    font-size: 14px;
+    font-size: 1em;
   }
 
   .mindmap-node:active {
@@ -1169,6 +1166,7 @@
   }
 
   .mindmap-node.is-selected {
+    z-index: 10;
     box-shadow:
       0 0 0 3px rgba(15, 118, 110, 0.36),
       0 4px 14px rgba(15, 23, 42, 0.12);
@@ -1249,31 +1247,24 @@
     border-color: rgba(255, 255, 255, 0.45);
   }
 
-  .node-floating-actions {
+  .corner-action-btn {
     position: absolute;
-    top: 0;
-    left: 0;
-    z-index: 15;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    pointer-events: auto;
-  }
-
-  .floating-action-btn {
-    min-width: 44px;
-    min-height: 44px;
+    right: 0;
+    z-index: 20;
+    width: 1.6em;
+    height: 1.6em;
+    padding: 0;
     border-radius: 999px;
-    border: 2px solid #0f766e;
+    border: 1.5px solid var(--accent);
     background: #ffffff;
-    color: #0f766e;
-    font-size: 20px;
+    color: var(--accent);
+    font-size: 1em;
     font-weight: 700;
     line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
     cursor: pointer;
     touch-action: none;
     user-select: none;
@@ -1281,15 +1272,22 @@
     -webkit-touch-callout: none;
   }
 
-  .floating-action-btn.plus {
-    background: #0f766e;
-    color: #ffffff;
+  .corner-action-btn.more {
+    top: 0;
+    transform: translate(42%, -42%);
+    color: #334155;
   }
 
-  .floating-action-btn.more {
-    border-color: #cbd5e1;
-    color: #334155;
-    font-size: 18px;
+  .corner-action-btn.plus {
+    bottom: 0;
+    transform: translate(42%, 42%);
+    background: color-mix(in srgb, var(--accent) 10%, #ffffff);
+  }
+
+  .mindmap-node.is-root .corner-action-btn {
+    border-color: #ffffff;
+    background: #ffffff;
+    color: var(--accent);
   }
 
   .plus-menu-overlay {

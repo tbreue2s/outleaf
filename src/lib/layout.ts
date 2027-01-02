@@ -1,4 +1,4 @@
-import { countDescendants } from './tree';
+import { canMoveNodesToTarget, countDescendants } from './tree';
 import type { TreeNode } from './types';
 
 export interface NodeSize {
@@ -216,4 +216,96 @@ export function computeFitCamera(
   const panX = padding - bounds.minX * scale + Math.max(0, (availW - bounds.width * scale) / 2);
   const panY = padding - bounds.minY * scale + Math.max(0, (availH - bounds.height * scale) / 2);
   return { panX, panY, scale };
+}
+
+export interface DragBetweenTarget {
+  parentId: string;
+  insertIndex: number;
+  lineX: number;
+  lineY: number;
+  lineWidth: number;
+}
+
+export function findDragBetweenTarget(
+  root: TreeNode,
+  layoutNodes: readonly LayoutNode[],
+  worldX: number,
+  worldY: number,
+  dragIds: ReadonlySet<string>,
+): DragBetweenTarget | null {
+  const byParent = new Map<string, LayoutNode[]>();
+  for (const n of layoutNodes) {
+    if (!n.parentId) continue;
+    const arr = byParent.get(n.parentId) ?? [];
+    arr.push(n);
+    byParent.set(n.parentId, arr);
+  }
+
+  let bestGroup: {
+    parentId: string;
+    siblings: LayoutNode[];
+    depth: number;
+  } | null = null;
+
+  for (const [parentId, siblings] of byParent) {
+    if (!canMoveNodesToTarget(root, dragIds, parentId)) continue;
+    siblings.sort((a, b) => a.y - b.y);
+    const first = siblings[0];
+    const last = siblings[siblings.length - 1];
+    const leftX = Math.min(...siblings.map((s) => s.x));
+    const depth = first.depth;
+    const minWorldX = depth === 1 ? leftX - 24 : leftX;
+    const topY = first.y - 16;
+    const bottomY = last.y + last.height + 16;
+
+    if (worldX < minWorldX) continue;
+    if (worldY < topY || worldY > bottomY) continue;
+
+    if (!bestGroup || depth > bestGroup.depth) {
+      bestGroup = { parentId, siblings, depth };
+    }
+  }
+
+  if (!bestGroup) return null;
+
+  const { parentId, siblings } = bestGroup;
+  const first = siblings[0];
+  if (worldY >= first.y - 16 && worldY <= first.y + 6) {
+    return {
+      parentId,
+      insertIndex: first.childIndex,
+      lineX: first.x - 8,
+      lineY: first.y - 7,
+      lineWidth: Math.max(first.width, 160) + 12,
+    };
+  }
+
+  for (let i = 1; i < siblings.length; i++) {
+    const prev = siblings[i - 1];
+    const curr = siblings[i];
+    const gapTop = prev.y + prev.height - 6;
+    const gapBottom = curr.y + 6;
+    if (worldY >= gapTop && worldY <= gapBottom) {
+      return {
+        parentId,
+        insertIndex: curr.childIndex,
+        lineX: Math.min(prev.x, curr.x) - 8,
+        lineY: (prev.y + prev.height + curr.y) / 2,
+        lineWidth: Math.max(prev.width, curr.width, 160) + 12,
+      };
+    }
+  }
+
+  const last = siblings[siblings.length - 1];
+  if (worldY >= last.y + last.height - 6 && worldY <= last.y + last.height + 16) {
+    return {
+      parentId,
+      insertIndex: last.childIndex + 1,
+      lineX: last.x - 8,
+      lineY: last.y + last.height + 7,
+      lineWidth: Math.max(last.width, 160) + 12,
+    };
+  }
+
+  return null;
 }

@@ -1,6 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte';
-  import { computeFitCamera, computeTreeLayout, type NodeSize } from '../lib/layout';
+  import {
+    computeFitCamera,
+    computeTreeLayout,
+    findDragBetweenTarget,
+    type DragBetweenTarget,
+    type NodeSize,
+  } from '../lib/layout';
   import {
     computePlusMenuLayout,
     hitTestPlusMenuSlot,
@@ -82,14 +88,6 @@
     triggered: boolean;
   } | null = null;
 
-  interface BetweenTarget {
-    parentId: string;
-    insertIndex: number;
-    lineX: number;
-    lineY: number;
-    lineWidth: number;
-  }
-
   interface DragState {
     pointerId: number;
     targetNodeId: string;
@@ -99,7 +97,7 @@
     clientX: number;
     clientY: number;
     dropTargetId: string | null;
-    betweenTarget: BetweenTarget | null;
+    betweenTarget: DragBetweenTarget | null;
   }
 
   let dragState = $state<DragState | null>(null);
@@ -253,67 +251,12 @@
     clientX: number,
     clientY: number,
     dragIds: ReadonlySet<string>,
-  ): BetweenTarget | null {
+  ): DragBetweenTarget | null {
     if (!containerEl) return null;
     const rect = containerEl.getBoundingClientRect();
     const worldX = (clientX - rect.left - panX) / scale;
     const worldY = (clientY - rect.top - panY) / scale;
-
-    const byParent = new Map<string, typeof layout.nodes>();
-    for (const n of layout.nodes) {
-      if (!n.parentId) continue;
-      const arr = byParent.get(n.parentId) ?? [];
-      arr.push(n);
-      byParent.set(n.parentId, arr);
-    }
-
-    for (const [parentId, siblings] of byParent) {
-      if (!canMoveNodesToTarget(root, dragIds, parentId)) continue;
-      siblings.sort((a, b) => a.y - b.y);
-      const minX = Math.min(...siblings.map((s) => s.x));
-      const maxRight = Math.max(...siblings.map((s) => s.x + s.width));
-      if (worldX < minX - 28 || worldX > maxRight + 32) continue;
-
-      const first = siblings[0];
-      if (worldY >= first.y - 20 && worldY <= first.y + 6) {
-        return {
-          parentId,
-          insertIndex: first.childIndex,
-          lineX: first.x - 8,
-          lineY: first.y - 7,
-          lineWidth: Math.max(first.width, 160) + 12,
-        };
-      }
-
-      for (let i = 1; i < siblings.length; i++) {
-        const prev = siblings[i - 1];
-        const curr = siblings[i];
-        const gapTop = prev.y + prev.height - 6;
-        const gapBottom = curr.y + 6;
-        if (worldY >= gapTop && worldY <= gapBottom) {
-          return {
-            parentId,
-            insertIndex: curr.childIndex,
-            lineX: Math.min(prev.x, curr.x) - 8,
-            lineY: (prev.y + prev.height + curr.y) / 2,
-            lineWidth: Math.max(prev.width, curr.width, 160) + 12,
-          };
-        }
-      }
-
-      const last = siblings[siblings.length - 1];
-      if (worldY >= last.y + last.height - 6 && worldY <= last.y + last.height + 20) {
-        return {
-          parentId,
-          insertIndex: last.childIndex + 1,
-          lineX: last.x - 8,
-          lineY: last.y + last.height + 7,
-          lineWidth: Math.max(last.width, 160) + 12,
-        };
-      }
-    }
-
-    return null;
+    return findDragBetweenTarget(root, layout.nodes, worldX, worldY, dragIds);
   }
 
   function updateDropTargetFromCoords(clientX: number, clientY: number) {

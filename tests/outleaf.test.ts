@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeFitCamera, computeTreeLayout } from '../src/lib/layout';
+import { computeFitCamera, computeTreeLayout, findDragBetweenTarget } from '../src/lib/layout';
 import {
   exportNodesAsMarkdown,
   exportSubtreeAsMarkdown,
@@ -579,5 +579,55 @@ describe('Search, Temporary Expand & Focus Helpers', () => {
     const cam = computeFitCamera(layout.bounds, 360, 640, 0.25, 1.1, 32);
     const screenLeftX = layout.bounds.minX * cam.scale + cam.panX;
     expect(screenLeftX).toBeGreaterThanOrEqual(32);
+  });
+
+  it('switches drag-and-drop between child and parent levels by level edges and top/bottom bounds', () => {
+    const parsed = parseMarkdown(`Root
+- P1
+- P2
+  - C1
+  - C2
+- P3`);
+    const root = expandAllNodes(parsed.root);
+    const p2 = root.children[1];
+    const c1 = p2.children[0];
+    const c2 = p2.children[1];
+    const dragged = new Set([root.children[0].id]); // P1
+
+    const layout = computeTreeLayout(root, new Map());
+    const c1Layout = layout.nodes.find((n) => n.node.id === c1.id)!;
+    const c2Layout = layout.nodes.find((n) => n.node.id === c2.id)!;
+    const p1Layout = layout.nodes.find((n) => n.node.id === root.children[0].id)!;
+    const p2Layout = layout.nodes.find((n) => n.node.id === p2.id)!;
+
+    // 1. Inside child level (right of child left edge, between C1 and C2) -> sorts into P2
+    const gapY = (c1Layout.y + c1Layout.height + c2Layout.y) / 2;
+    const inChild = findDragBetweenTarget(root, layout.nodes, c1Layout.x + 10, gapY, dragged);
+    expect(inChild?.parentId).toBe(p2.id);
+
+    // 2. Left of child level left edge (x < c1Layout.x, still >= p2Layout.x) -> switches to parent level (Root)
+    const p1P2GapY = (p1Layout.y + p1Layout.height + p2Layout.y) / 2;
+    const leftOfChild = findDragBetweenTarget(root, layout.nodes, c1Layout.x - 10, p1P2GapY, dragged);
+    expect(leftOfChild?.parentId).toBe(root.id);
+
+    // 3. Above topmost child (y < c1Layout.y - 16) -> switches to parent level (Root)
+    const aboveTopChild = findDragBetweenTarget(
+      root,
+      layout.nodes,
+      c1Layout.x + 10,
+      c1Layout.y - 18,
+      dragged,
+    );
+    expect(aboveTopChild?.parentId).toBe(root.id);
+
+    // 4. Below bottommost child (y > c2Layout.y + c2Layout.height + 16) -> switches to parent level (Root)
+    const belowBottomChild = findDragBetweenTarget(
+      root,
+      layout.nodes,
+      c1Layout.x + 10,
+      c2Layout.y + c2Layout.height + 18,
+      dragged,
+    );
+    expect(belowBottomChild?.parentId).toBe(root.id);
   });
 });

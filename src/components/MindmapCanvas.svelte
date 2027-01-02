@@ -16,6 +16,7 @@
     activeSearchMatchId?: string | null;
     isMultiSelectMode: boolean;
     onShortTapNode: (nodeId: string) => void;
+    onLongPressNode: (nodeId: string) => void;
     onOpenCreateSheet: (nodeId: string, mode: 'add-child' | 'add-above' | 'add-below') => void;
     onOpenNodePopover: (node: TreeNode, anchor: { x: number; y: number }) => void;
     onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
@@ -30,6 +31,7 @@
     activeSearchMatchId = null,
     isMultiSelectMode,
     onShortTapNode,
+    onLongPressNode,
     onOpenCreateSheet,
     onOpenNodePopover,
     onTempExpandNode,
@@ -90,6 +92,7 @@
 
   interface DragState {
     pointerId: number;
+    targetNodeId: string;
     nodeIds: string[];
     label: string;
     hasDragged: boolean;
@@ -576,8 +579,8 @@
         }
       }
 
-      // Long-Press on a non-root node starts Drag-and-Drop directly
-      if (nodeId && !isMultiSelectMode && nodeId !== root.id) {
+      // Long-Press on a non-root node arms Drag-and-Drop (and starts Multi-Select if released without dragging)
+      if (nodeId && nodeId !== root.id) {
         timer = setTimeout(() => {
           if (pressState && pressState.pointerId === e.pointerId && !pressState.moved) {
             pressState.longPressTriggered = true;
@@ -594,6 +597,7 @@
                   : `${draggableIds.length} Knoten verschieben`;
               dragState = {
                 pointerId: e.pointerId,
+                targetNodeId: nodeId,
                 nodeIds: draggableIds,
                 label,
                 hasDragged: false,
@@ -751,6 +755,8 @@
         if (anchorId && anchorScreenX !== null && anchorScreenY !== null) {
           void preserveAnchorPositionAfterDrop(anchorId, anchorScreenX, anchorScreenY);
         }
+      } else {
+        onLongPressNode(finishedDrag.targetNodeId);
       }
 
       clearLongPressTimer();

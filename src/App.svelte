@@ -379,6 +379,19 @@
     }
   }
 
+  function handleLongPressNode(nodeId: string) {
+    if (!activeMap || nodeId === activeMap.root.id) return;
+    popoverState = null;
+    if (!isMultiSelectMode) {
+      isMultiSelectMode = true;
+      selectedNodeIds = [nodeId];
+      return;
+    }
+    if (!selectedNodeIds.includes(nodeId)) {
+      toggleMultiSelectNode(nodeId);
+    }
+  }
+
   function handleOpenCreateSheet(nodeId: string, mode: 'add-child' | 'add-above' | 'add-below') {
     if (!activeMap) return;
     const node = findNodeById(activeMap.root, nodeId);
@@ -1268,6 +1281,7 @@
           activeSearchMatchId={searchOpen && searchMatches.length > 0 ? searchMatches[searchMatchIndex] : null}
           {isMultiSelectMode}
           onShortTapNode={handleShortTapNode}
+          onLongPressNode={handleLongPressNode}
           onOpenCreateSheet={handleOpenCreateSheet}
           onOpenNodePopover={handleOpenNodePopover}
           onTempExpandNode={handleTempExpandNode}

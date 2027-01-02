@@ -14,6 +14,9 @@ function installDomMocks() {
   if (!Element.prototype.animate) {
     Element.prototype.animate = (() => ({ cancel: () => {} })) as unknown as typeof Element.prototype.animate;
   }
+  if (!document.elementsFromPoint) {
+    document.elementsFromPoint = () => [];
+  }
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
     x: 0,
     y: 0,
@@ -228,6 +231,53 @@ describe('App UI: + button and ... menu items', () => {
     (target.querySelector('.modal-actions button[type="submit"]') as HTMLButtonElement).click();
     await flush();
     expect(getNodes().length).toBe(countBeforeMdInsert + 3);
+
+    unmount(app);
+    target.remove();
+  });
+
+  it('starts multi-select on long-press without drag and allows dragging all selected nodes afterwards', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const app = mount(App, { target });
+    await flush();
+
+    (target.querySelector('button[aria-label="Alle aufklappen"]') as HTMLButtonElement).click();
+    await flush();
+
+    const getNodes = () => Array.from(target.querySelectorAll('.mindmap-node')) as HTMLElement[];
+    const level1Parents = getNodes().filter(
+      (n) => n.classList.contains('depth-1') && !n.classList.contains('is-root'),
+    );
+    expect(level1Parents.length).toBeGreaterThanOrEqual(2);
+
+    const first = level1Parents[0];
+    const second = level1Parents[1];
+
+    // Long-press on first node without dragging -> starts multi-select
+    first.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 30, clientX: 100, clientY: 100, button: 0 }));
+    await new Promise((r) => setTimeout(r, 420));
+    first.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 30, clientX: 100, clientY: 100 }));
+    await flush();
+
+    expect(target.querySelector('.bottom-context-bar')).toBeTruthy();
+    expect(target.querySelector('.multi-chip')?.textContent).toContain('1 gewählt');
+
+    // Short-tap second node -> adds to multi-select
+    second.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 31, clientX: 100, clientY: 200, button: 0 }));
+    second.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 31, clientX: 100, clientY: 200 }));
+    await flush();
+    expect(target.querySelector('.multi-chip')?.textContent).toContain('2 gewählt');
+
+    // Long-press + drag in multi-select mode arms dragging all 2 selected nodes
+    first.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 32, clientX: 100, clientY: 100, button: 0 }));
+    await new Promise((r) => setTimeout(r, 420));
+    first.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 32, clientX: 140, clientY: 130 }));
+    await flush();
+    expect(target.querySelector('.drag-ghost')?.textContent).toContain('2 Knoten verschieben');
+
+    first.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 32, clientX: 140, clientY: 130 }));
+    await flush();
 
     unmount(app);
     target.remove();

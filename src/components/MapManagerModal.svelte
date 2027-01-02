@@ -42,6 +42,30 @@
     }
     editingId = null;
   }
+
+  function formatUpdatedAt(timestamp: number): string {
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return '';
+    const time = date.toLocaleTimeString('de-DE', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const now = new Date();
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const yesterdayStart = todayStart - 24 * 60 * 60 * 1000;
+    if (timestamp >= todayStart) {
+      return `heute, ${time}`;
+    }
+    if (timestamp >= yesterdayStart) {
+      return `gestern, ${time}`;
+    }
+    const dayMonth = date.toLocaleDateString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}),
+    });
+    return `${dayMonth}, ${time}`;
+  }
 </script>
 
 <div class="modal-backdrop" role="presentation" onclick={onClose}>
@@ -116,7 +140,9 @@
                 }}
               >
                 <span class="map-title">{map.title}</span>
-                <span class="map-meta">{countAllNodes(map.root)} Knoten</span>
+                <span class="map-meta">
+                  {countAllNodes(map.root)} Knoten · {formatUpdatedAt(map.updatedAt)}
+                </span>
               </button>
               <div class="map-item-actions">
                 <button

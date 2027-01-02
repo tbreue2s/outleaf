@@ -1059,13 +1059,16 @@
   <header class="top-bar">
     <button
       type="button"
-      class="map-switcher-btn"
+      class="tool-btn menu-btn"
       onclick={() => (showMapManager = true)}
-      aria-label="Mindmaps, Speichern und Öffnen"
+      title="Mindmaps"
+      aria-label="Menü und Mindmaps öffnen"
     >
-      <span class="app-dot" aria-hidden="true"></span>
-      <span class="map-switcher-title">{activeMap?.title ?? 'Outleaf'}</span>
-      <span class="chevron" aria-hidden="true">▾</span>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="4" y1="6" x2="20" y2="6"></line>
+        <line x1="4" y1="12" x2="20" y2="12"></line>
+        <line x1="4" y1="18" x2="20" y2="18"></line>
+      </svg>
     </button>
 
     <div class="toolbar-actions">
@@ -1086,6 +1089,21 @@
         aria-label="Mehrfachauswahl"
       >
         ☑
+      </button>
+      <button
+        type="button"
+        class="tool-btn"
+        onclick={() => void canvasRef?.fitToView()}
+        title="Zentrieren"
+        aria-label="Zentrieren"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 8V4h4"></path>
+          <path d="M20 8V4h-4"></path>
+          <path d="M4 16v4h4"></path>
+          <path d="M20 16v4h-4"></path>
+          <circle cx="12" cy="12" r="2"></circle>
+        </svg>
       </button>
       <button
         type="button"
@@ -1500,49 +1518,15 @@
     z-index: 20;
     display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 8px;
     padding: 6px 8px;
     background: #ffffff;
     border-bottom: 1px solid #e2e8f0;
   }
 
-  .map-switcher-btn {
-    flex: 0 1 auto;
-    min-width: 84px;
-    max-width: 148px;
-    min-height: 44px;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    border: 1.5px solid #e2e8f0;
-    border-radius: 12px;
+  .menu-btn {
     background: #f8fafc;
-    color: #0f172a;
-    font-size: 13px;
-    font-weight: 700;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-
-  .app-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    background: #0f766e;
-    flex-shrink: 0;
-  }
-
-  .map-switcher-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .chevron {
-    margin-left: auto;
-    color: #64748b;
-    font-size: 11px;
   }
 
   .toolbar-actions {
@@ -1550,7 +1534,7 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 3px;
+    gap: 5px;
     overflow-x: auto;
     scrollbar-width: none;
   }

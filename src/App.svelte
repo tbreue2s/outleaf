@@ -456,11 +456,7 @@
     updateActiveRoot(setOne);
   }
 
-  async function handleDropNodes(
-    nodeIds: string[],
-    targetId: string,
-    originScreenX?: number | null,
-  ) {
+  function handleDropNodes(nodeIds: string[], targetId: string) {
     if (!activeMap || nodeIds.length === 0) return;
     const targetNode = findNodeById(activeMap.root, targetId);
     if (!targetNode) return;
@@ -477,16 +473,9 @@
         ? `Unter „${targetNode.text}“ verschoben`
         : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschoben`,
     );
-    await tick();
-    await canvasRef?.centerOnNode(nodeIds[0], 'search', originScreenX);
   }
 
-  async function handleDropNodesBetween(
-    nodeIds: string[],
-    parentId: string,
-    insertIndex: number,
-    originScreenX?: number | null,
-  ) {
+  function handleDropNodesBetween(nodeIds: string[], parentId: string, insertIndex: number) {
     if (!activeMap || nodeIds.length === 0) return;
     const parentNode = findNodeById(activeMap.root, parentId);
     if (!parentNode) return;
@@ -500,13 +489,16 @@
     );
     isMultiSelectMode = false;
     selectedNodeIds = [];
+    const isRootParent = parentId === activeMap.root.id;
     showToast(
-      nodeIds.length === 1
-        ? 'Knoten dazwischen geschoben'
-        : `${nodeIds.length} Knoten dazwischen geschoben`,
+      isRootParent
+        ? nodeIds.length === 1
+          ? 'Unter Root verschoben'
+          : `${nodeIds.length} Knoten unter Root verschoben`
+        : nodeIds.length === 1
+          ? 'Knoten dazwischen geschoben'
+          : `${nodeIds.length} Knoten dazwischen geschoben`,
     );
-    await tick();
-    await canvasRef?.centerOnNode(nodeIds[0], 'search', originScreenX);
   }
 
   function deleteSpecificNodes(nodesToDelete: TreeNode[]) {

@@ -1241,6 +1241,7 @@
   .node-text {
     font-size: 15px;
     line-height: 1.35;
+    white-space: pre-wrap;
     overflow-wrap: break-word;
     word-break: normal;
   }

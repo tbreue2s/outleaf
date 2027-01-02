@@ -27,7 +27,7 @@
   let activeMode = $state<NodeEditMode>(untrack(() => mode));
   let value = $state(untrack(() => (mode === 'rename' ? targetText : '')));
   let clipboardError = $state('');
-  let inputEl: HTMLInputElement | undefined = $state();
+  let inputEl: HTMLTextAreaElement | undefined = $state();
 
   const title = $derived(
     activeMode === 'add-child'
@@ -72,7 +72,7 @@
       clipboardError = 'System-Zwischenablage ist leer.';
       return;
     }
-    value = value ? `${value} ${cleaned}` : cleaned;
+    value = value ? `${value}\n${cleaned}` : cleaned;
     inputEl?.focus();
   }
 </script>
@@ -148,13 +148,20 @@
       {/if}
 
       <div class="input-row">
-        <input
+        <textarea
           bind:this={inputEl}
-          type="text"
-          class="text-input"
+          class="text-input node-textarea"
+          rows="3"
           placeholder="Knotentext eingeben…"
           bind:value
-        />
+          onkeydown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              const trimmed = value.trim();
+              if (trimmed) onSave(trimmed, activeMode);
+            }
+          }}
+        ></textarea>
         <button
           type="button"
           class="btn-text-paste"
@@ -239,6 +246,13 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+
+  .node-textarea {
+    min-height: 84px;
+    resize: vertical;
+    line-height: 1.4;
+    font-family: inherit;
   }
 
   .btn-text-paste {

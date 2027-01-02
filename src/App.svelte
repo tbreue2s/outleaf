@@ -53,6 +53,7 @@
     moveNodesToTarget,
     renameNodeById,
     restoreSearchCollapsed,
+    setSubtreeCollapsed,
     toggleNodeCollapsed,
   } from './lib/tree';
   import type { Mindmap, ParseResult, TreeNode } from './lib/types';
@@ -78,6 +79,7 @@
   let isMultiSelectMode = $state(false);
 
   let lastCopiedMarkdown = $state('');
+  let lastCopiedSnapshot: { markdown: string; nodes: TreeNode[] } | null = null;
 
   // Focus Mode state
   let focusedNodeId: string | null = $state(null);
@@ -524,6 +526,10 @@
     if (nodesToCopy.length === 0) return;
     const md = exportNodesAsMarkdown(nodesToCopy);
     lastCopiedMarkdown = md;
+    lastCopiedSnapshot = {
+      markdown: md.trim(),
+      nodes: nodesToCopy.map(cloneTree),
+    };
     const ok = await copyTextToClipboard(md);
     isMultiSelectMode = false;
     showToast(
@@ -545,6 +551,10 @@
 
     const md = exportNodesAsMarkdown(valid);
     lastCopiedMarkdown = md;
+    lastCopiedSnapshot = {
+      markdown: md.trim(),
+      nodes: valid.map(cloneTree),
+    };
     const copyPromise = copyTextToClipboard(md);
 
     const count = valid.length;
@@ -569,11 +579,16 @@
 
   async function resolveClipboardMarkdownNodes(): Promise<TreeNode[] | null> {
     const systemText = await readTextFromClipboard();
-    const rawText =
-      systemText && systemText.trim().length > 0 ? systemText : lastCopiedMarkdown;
+    const rawText = (
+      systemText && systemText.trim().length > 0 ? systemText : lastCopiedMarkdown
+    ).trim();
 
-    if (!rawText || !rawText.trim()) {
+    if (!rawText) {
       return null;
+    }
+
+    if (lastCopiedSnapshot && rawText === lastCopiedSnapshot.markdown) {
+      return lastCopiedSnapshot.nodes.map(cloneTreeWithNewIds);
     }
 
     const inspection = inspectSubtreePaste(rawText);
@@ -581,7 +596,7 @@
       inspection.kind === 'heading-with-bullets'
         ? resolveSubtreeImport(inspection, 'wrap-heading')
         : resolveSubtreeImport(inspection);
-    return nodes.length > 0 ? nodes : null;
+    return nodes.length > 0 ? nodes.map((n) => setSubtreeCollapsed(n, false)) : null;
   }
 
   async function pasteMarkdownAtNode(
@@ -644,7 +659,7 @@
       return;
     }
 
-    const newNode = createTreeNode(text, [], true);
+    const newNode = createTreeNode(text, [], false);
     if (activeMode === 'add-child') {
       pushTreeUndo(`Kind unter „${node.text}“ anlegen`);
       updateActiveRoot((root) => addChildToNode(root, node.id, newNode));
@@ -990,10 +1005,11 @@
     if (!activeMap || !importTargetNode) return;
     const targetId = importTargetNode.id;
     const targetName = importTargetNode.text;
+    const expandedNodes = newNodes.map((n) => setSubtreeCollapsed(n, false));
     pushTreeUndo(`Unter „${targetName}“ einfügen`);
-    updateActiveRoot((root) => appendChildrenToNode(root, targetId, newNodes));
+    updateActiveRoot((root) => appendChildrenToNode(root, targetId, expandedNodes));
     importTargetNode = null;
-    showToast(`${newNodes.length} Knoten unter ‚${targetName}‘ eingefügt`, {
+    showToast(`${expandedNodes.length} Knoten unter ‚${targetName}‘ eingefügt`, {
       showUndo: true,
       durationMs: 3500,
     });

@@ -44,30 +44,19 @@ function execCommandCopy(text: string): boolean {
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
-  let writePromise: Promise<void> | null = null;
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {
-      writePromise = navigator.clipboard.writeText(text);
-    } catch {
-      writePromise = null;
-    }
-  }
-
-  // Execute execCommand synchronously while user gesture activation is still valid
-  const syncOk = execCommandCopy(text);
-
-  if (writePromise) {
-    try {
-      return await Promise.race([
-        writePromise.then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(syncOk), 400)),
+      const ok = await Promise.race([
+        navigator.clipboard.writeText(text).then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 800)),
       ]);
+      if (ok) return true;
     } catch {
-      return syncOk;
+      // Fallback below
     }
   }
 
-  return syncOk;
+  return execCommandCopy(text);
 }
 
 export async function readTextFromClipboard(): Promise<string | null> {

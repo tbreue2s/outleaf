@@ -1365,8 +1365,8 @@
           type="button"
           class="pop-item"
           onclick={() => {
-            popoverState = null;
             void copyMarkdownNodes([popNode]);
+            popoverState = null;
           }}
         >
           <span class="pop-icon">❐</span><span>Kopieren (Markdown)</span>
@@ -1376,8 +1376,8 @@
           class="pop-item"
           disabled={isPopRoot}
           onclick={() => {
-            popoverState = null;
             void cutMarkdownNodes([popNode]);
+            popoverState = null;
           }}
         >
           <span class="pop-icon">✂</span><span>Ausschneiden (Markdown)</span>

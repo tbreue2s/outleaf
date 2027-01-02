@@ -19,8 +19,13 @@
     onOpenCreateSheet: (nodeId: string, mode: 'add-child' | 'add-above' | 'add-below') => void;
     onOpenNodePopover: (node: TreeNode, anchor: { x: number; y: number }) => void;
     onTempExpandNode: (nodeId: string, collapsed: boolean) => void;
-    onDropNodes: (nodeIds: string[], targetId: string) => void;
-    onDropNodesBetween: (nodeIds: string[], parentId: string, insertIndex: number) => void;
+    onDropNodes: (nodeIds: string[], targetId: string, originScreenX?: number | null) => void;
+    onDropNodesBetween: (
+      nodeIds: string[],
+      parentId: string,
+      insertIndex: number,
+      originScreenX?: number | null,
+    ) => void;
     onClearSelection: () => void;
   }
 
@@ -95,6 +100,7 @@
     hasDragged: boolean;
     clientX: number;
     clientY: number;
+    originScreenX: number | null;
     dropTargetId: string | null;
     betweenTarget: BetweenTarget | null;
   }
@@ -588,6 +594,8 @@
             const draggableIds = rawIds.filter((id) => id !== root.id);
             if (draggableIds.length > 0) {
               const firstNode = findNodeById(root, draggableIds[0]);
+              const firstLayoutItem = layout.nodes.find((n) => n.node.id === draggableIds[0]);
+              const originScreenX = firstLayoutItem ? firstLayoutItem.x * scale + panX : null;
               const label =
                 draggableIds.length === 1
                   ? (firstNode?.text ?? 'Knoten')
@@ -599,6 +607,7 @@
                 hasDragged: false,
                 clientX: e.clientX,
                 clientY: e.clientY,
+                originScreenX,
                 dropTargetId: null,
                 betweenTarget: null,
               };
@@ -733,10 +742,11 @@
             finishedDrag.nodeIds,
             finishedDrag.betweenTarget.parentId,
             finishedDrag.betweenTarget.insertIndex,
+            finishedDrag.originScreenX,
           );
         } else if (finishedDrag.dropTargetId) {
           restoreTempExpanded(finishedDrag.dropTargetId);
-          onDropNodes(finishedDrag.nodeIds, finishedDrag.dropTargetId);
+          onDropNodes(finishedDrag.nodeIds, finishedDrag.dropTargetId, finishedDrag.originScreenX);
         } else {
           restoreTempExpanded(null);
         }
@@ -812,6 +822,7 @@
   export async function centerOnNode(
     nodeId: string,
     align: 'center' | 'right' | 'search' = 'center',
+    desiredScreenX?: number | null,
   ) {
     await tick();
     if (!containerEl) return;
@@ -822,9 +833,11 @@
 
     const pad = 24;
     const targetX =
-      align === 'right' || align === 'search'
-        ? rect.width - pad - (item.x + item.width) * scale
-        : rect.width / 2 - (item.x + item.width / 2) * scale;
+      typeof desiredScreenX === 'number'
+        ? desiredScreenX - item.x * scale
+        : align === 'right' || align === 'search'
+          ? rect.width - pad - (item.x + item.width) * scale
+          : rect.width / 2 - (item.x + item.width / 2) * scale;
 
     let targetY = rect.height / 2 - (item.y + item.height / 2) * scale;
     if (align === 'search' && item.parentId) {

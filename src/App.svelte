@@ -456,7 +456,11 @@
     updateActiveRoot(setOne);
   }
 
-  async function handleDropNodes(nodeIds: string[], targetId: string) {
+  async function handleDropNodes(
+    nodeIds: string[],
+    targetId: string,
+    originScreenX?: number | null,
+  ) {
     if (!activeMap || nodeIds.length === 0) return;
     const targetNode = findNodeById(activeMap.root, targetId);
     if (!targetNode) return;
@@ -474,10 +478,15 @@
         : `${nodeIds.length} Knoten unter „${targetNode.text}“ verschoben`,
     );
     await tick();
-    await canvasRef?.centerOnNode(nodeIds[0], 'search');
+    await canvasRef?.centerOnNode(nodeIds[0], 'search', originScreenX);
   }
 
-  async function handleDropNodesBetween(nodeIds: string[], parentId: string, insertIndex: number) {
+  async function handleDropNodesBetween(
+    nodeIds: string[],
+    parentId: string,
+    insertIndex: number,
+    originScreenX?: number | null,
+  ) {
     if (!activeMap || nodeIds.length === 0) return;
     const parentNode = findNodeById(activeMap.root, parentId);
     if (!parentNode) return;
@@ -497,7 +506,7 @@
         : `${nodeIds.length} Knoten dazwischen geschoben`,
     );
     await tick();
-    await canvasRef?.centerOnNode(nodeIds[0], 'search');
+    await canvasRef?.centerOnNode(nodeIds[0], 'search', originScreenX);
   }
 
   function deleteSpecificNodes(nodesToDelete: TreeNode[]) {

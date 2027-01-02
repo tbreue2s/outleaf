@@ -545,7 +545,7 @@
 
     const md = exportNodesAsMarkdown(valid);
     lastCopiedMarkdown = md;
-    const ok = await copyTextToClipboard(md);
+    const copyPromise = copyTextToClipboard(md);
 
     const count = valid.length;
     pushTreeUndo(count === 1 ? `„${valid[0].text}“ ausschneiden` : `${count} Knoten ausschneiden`);
@@ -553,6 +553,8 @@
     updateActiveRoot((root) => deleteNodesByIds(root, ids));
     selectedNodeIds = [];
     isMultiSelectMode = false;
+
+    const ok = await copyPromise;
     showToast(
       ok
         ? count === 1

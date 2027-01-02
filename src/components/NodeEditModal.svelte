@@ -8,20 +8,20 @@
     mode: NodeEditMode;
     targetText: string;
     isRoot: boolean;
-    internalClipboardCount: number;
+    hasClipboardMarkdown: boolean;
     onClose: () => void;
     onSave: (text: string, activeMode: NodeEditMode) => void;
-    onPasteInternalNodes: (activeMode: 'add-above' | 'add-below' | 'add-child') => void;
+    onPasteMarkdownNodes: (activeMode: 'add-above' | 'add-below' | 'add-child') => void;
   }
 
   let {
     mode,
     targetText,
     isRoot,
-    internalClipboardCount,
+    hasClipboardMarkdown,
     onClose,
     onSave,
-    onPasteInternalNodes,
+    onPasteMarkdownNodes,
   }: Props = $props();
 
   let activeMode = $state<NodeEditMode>(untrack(() => mode));
@@ -132,17 +132,17 @@
           {contextLabel}: <strong>{targetText}</strong>
         </div>
 
-        {#if internalClipboardCount > 0}
+        {#if hasClipboardMarkdown}
           <button
             type="button"
             class="btn-internal-paste"
             onclick={() => {
               if (activeMode !== 'rename') {
-                onPasteInternalNodes(activeMode);
+                onPasteMarkdownNodes(activeMode);
               }
             }}
           >
-            📋 {internalClipboardCount} Knoten hier einfügen
+            📋 Aus Zwischenablage hier einfügen
           </button>
         {/if}
       {/if}

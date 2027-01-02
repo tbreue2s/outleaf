@@ -410,22 +410,23 @@
     };
   }
 
-  function handlePlusPointerMove(e: PointerEvent) {
-    if (plusMenu && !plusMenu.isStickyOpen && plusMenu.pointerId === e.pointerId) {
-      e.stopPropagation();
-      const hit = hitTestPlusMenuSlot(plusMenu.layout, e.clientX, e.clientY);
-      const nextId = hit?.id ?? null;
-      if (nextId !== plusMenu.activeSlotId) {
-        plusMenu.activeSlotId = nextId;
-        if (nextId && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate(8);
+  function handleWindowPointerMove(e: PointerEvent) {
+    if (plusPressState && plusPressState.pointerId === e.pointerId) {
+      if (plusMenu && !plusMenu.isStickyOpen) {
+        const hit = hitTestPlusMenuSlot(plusMenu.layout, e.clientX, e.clientY);
+        const nextId = hit?.id ?? null;
+        if (nextId !== plusMenu.activeSlotId) {
+          plusMenu.activeSlotId = nextId;
+          if (nextId && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(8);
+          }
         }
       }
     }
   }
 
-  function handlePlusPointerUp(e: PointerEvent) {
-    e.stopPropagation();
+  function handleWindowPointerUp(e: PointerEvent) {
+    if (!plusPressState || plusPressState.pointerId !== e.pointerId) return;
     clearPlusTimer();
 
     if (plusMenu && !plusMenu.isStickyOpen && plusMenu.pointerId === e.pointerId) {
@@ -442,7 +443,7 @@
       return;
     }
 
-    if (plusPressState && plusPressState.pointerId === e.pointerId && !plusPressState.triggered) {
+    if (!plusPressState.triggered) {
       const nodeId = plusPressState.nodeId;
       plusPressState = null;
       plusHandledAt = performance.now();
@@ -451,6 +452,14 @@
     }
 
     plusPressState = null;
+  }
+
+  function handlePlusPointerMove(_e: PointerEvent) {
+    // Handled on window so slight thumb drift off the 22px button still tracks smoothly
+  }
+
+  function handlePlusPointerUp(_e: PointerEvent) {
+    // Handled on window so releasing after slight thumb drift always triggers reliably
   }
 
   function handlePlusClick(e: MouseEvent, nodeId: string) {
@@ -880,6 +889,9 @@
 </script>
 
 <svelte:window
+  onpointermove={handleWindowPointerMove}
+  onpointerup={handleWindowPointerUp}
+  onpointercancel={handleWindowPointerUp}
   onkeydown={(e) => {
     if (e.key === 'Escape' && plusMenu) {
       plusMenu = null;

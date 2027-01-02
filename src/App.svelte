@@ -7,7 +7,7 @@
   import NodeEditModal, { type NodeEditMode } from './components/NodeEditModal.svelte';
   import SaveFileModal from './components/SaveFileModal.svelte';
   import SubtreeImportModal from './components/SubtreeImportModal.svelte';
-  import { copyTextToClipboard } from './lib/clipboard';
+  import { copyTextToClipboard, readTextFromClipboard } from './lib/clipboard';
   import {
     canRemoveFileHandle,
     pickOpenFileHandle,
@@ -21,7 +21,9 @@
     createTreeNode,
     exportNodesAsMarkdown,
     exportSubtreeAsMarkdown,
+    inspectSubtreePaste,
     parseMarkdown,
+    resolveSubtreeImport,
   } from './lib/parser';
   import {
     createGuideMindmap,
@@ -75,7 +77,7 @@
   let selectedNodeIds: string[] = $state([]);
   let isMultiSelectMode = $state(false);
 
-  let internalClipboardNodes: TreeNode[] = $state([]);
+  let lastCopiedMarkdown = $state('');
 
   // Focus Mode state
   let focusedNodeId: string | null = $state(null);
@@ -141,7 +143,7 @@
 
   const canModifySelected = $derived(selectedNonRootNodes.length > 0);
   const canCopySelected = $derived(selectedNodes.length > 0);
-  const hasInternalClipboard = $derived(internalClipboardNodes.length > 0);
+  const hasClipboardMarkdown = $derived(lastCopiedMarkdown.trim().length > 0);
 
   const searchMatches = $derived.by(() => {
     if (!activeMap || !searchOpen || !searchQuery.trim()) return [];
@@ -517,24 +519,22 @@
     });
   }
 
-  function copyInternalSpecificNodes(nodesToCopy: TreeNode[]) {
+  async function copyMarkdownNodes(nodesToCopy: TreeNode[]) {
     if (nodesToCopy.length === 0) return;
-    internalClipboardNodes = nodesToCopy.map(cloneTree);
+    const md = exportNodesAsMarkdown(nodesToCopy);
+    lastCopiedMarkdown = md;
+    const ok = await copyTextToClipboard(md);
     isMultiSelectMode = false;
     showToast(
-      nodesToCopy.length > 1
-        ? `${nodesToCopy.length} Knoten intern kopiert`
-        : `„${nodesToCopy[0].text}“ intern kopiert`,
+      ok
+        ? nodesToCopy.length > 1
+          ? `${nodesToCopy.length} Knoten als Markdown kopiert`
+          : 'Als Markdown kopiert'
+        : 'Im App-Speicher kopiert (System-Zwischenablage blockiert)',
     );
   }
 
-  async function exportMarkdownSpecificNode(node: TreeNode) {
-    const md = exportSubtreeAsMarkdown(node);
-    const ok = await copyTextToClipboard(md);
-    showToast(ok ? 'Als Markdown kopiert' : 'Kopieren fehlgeschlagen');
-  }
-
-  function cutSpecificNodes(nodesToCut: TreeNode[]) {
+  async function cutMarkdownNodes(nodesToCut: TreeNode[]) {
     if (!activeMap) return;
     const effectiveRootId = focusedNode?.id ?? activeMap.root.id;
     const valid = nodesToCut.filter(
@@ -542,7 +542,10 @@
     );
     if (valid.length === 0) return;
 
-    internalClipboardNodes = valid.map(cloneTree);
+    const md = exportNodesAsMarkdown(valid);
+    lastCopiedMarkdown = md;
+    await copyTextToClipboard(md);
+
     const count = valid.length;
     pushTreeUndo(count === 1 ? `„${valid[0].text}“ ausschneiden` : `${count} Knoten ausschneiden`);
     const ids = new Set(valid.map((n) => n.id));
@@ -554,15 +557,59 @@
     });
   }
 
-  function pasteInternalUnderNode(target: TreeNode) {
-    if (!activeMap || internalClipboardNodes.length === 0) return;
-    const freshNodes = internalClipboardNodes.map(cloneTreeWithNewIds);
-    pushTreeUndo(`Unter „${target.text}“ einfügen`);
-    updateActiveRoot((root) => appendChildrenToNode(root, target.id, freshNodes));
-    showToast(`${freshNodes.length} Knoten unter ‚${target.text}‘ eingefügt`, {
-      showUndo: true,
-      durationMs: 3500,
-    });
+  async function resolveClipboardMarkdownNodes(): Promise<TreeNode[] | null> {
+    const systemText = await readTextFromClipboard();
+    const rawText =
+      systemText && systemText.trim().length > 0 ? systemText : lastCopiedMarkdown;
+
+    if (!rawText || !rawText.trim()) {
+      return null;
+    }
+
+    const inspection = inspectSubtreePaste(rawText);
+    const nodes =
+      inspection.kind === 'heading-with-bullets'
+        ? resolveSubtreeImport(inspection, 'wrap-heading')
+        : resolveSubtreeImport(inspection);
+    return nodes.length > 0 ? nodes : null;
+  }
+
+  async function pasteMarkdownAtNode(
+    target: TreeNode,
+    mode: 'add-above' | 'add-below' | 'add-child' = 'add-child',
+  ) {
+    if (!activeMap) return;
+    try {
+      const nodes = await resolveClipboardMarkdownNodes();
+      if (!nodes) {
+        // Fallback: open manual Markdown paste modal so user can paste LLM text with Ctrl+V / long-press
+        importTargetNode = target;
+        return;
+      }
+
+      if (mode === 'add-child') {
+        pushTreeUndo(`Unter „${target.text}“ einfügen`);
+        updateActiveRoot((root) => appendChildrenToNode(root, target.id, nodes));
+      } else if (mode === 'add-above') {
+        pushTreeUndo(`Über „${target.text}“ einfügen`);
+        updateActiveRoot((root) => insertNodesAbove(root, target.id, nodes));
+      } else {
+        pushTreeUndo(`Unterhalb „${target.text}“ einfügen`);
+        updateActiveRoot((root) => insertNodesBelow(root, target.id, nodes));
+      }
+
+      const posLabel =
+        mode === 'add-child' ? 'unter' : mode === 'add-above' ? 'über' : 'unterhalb von';
+      showToast(`${nodes.length} Knoten ${posLabel} ‚${target.text}‘ eingefügt`, {
+        showUndo: true,
+        durationMs: 3500,
+      });
+      await tick();
+      await canvasRef?.centerOnNode(nodes[0].id);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Markdown konnte nicht geparst werden');
+      importTargetNode = target;
+    }
   }
 
   function openNodeEditModal(mode: NodeEditMode, node: TreeNode) {
@@ -603,31 +650,11 @@
     await canvasRef?.centerOnNode(newNode.id);
   }
 
-  async function handlePasteInternalInModal(activeMode: 'add-above' | 'add-below' | 'add-child') {
-    if (!activeMap || !editModalState || internalClipboardNodes.length === 0) return;
+  async function handlePasteMarkdownInModal(activeMode: 'add-above' | 'add-below' | 'add-child') {
+    if (!activeMap || !editModalState) return;
     const { node } = editModalState;
     editModalState = null;
-
-    const freshNodes = internalClipboardNodes.map(cloneTreeWithNewIds);
-    if (activeMode === 'add-child') {
-      pushTreeUndo(`Unter „${node.text}“ einfügen`);
-      updateActiveRoot((root) => appendChildrenToNode(root, node.id, freshNodes));
-    } else if (activeMode === 'add-above') {
-      pushTreeUndo(`Über „${node.text}“ einfügen`);
-      updateActiveRoot((root) => insertNodesAbove(root, node.id, freshNodes));
-    } else {
-      pushTreeUndo(`Unterhalb „${node.text}“ einfügen`);
-      updateActiveRoot((root) => insertNodesBelow(root, node.id, freshNodes));
-    }
-
-    const posLabel =
-      activeMode === 'add-child' ? 'unter' : activeMode === 'add-above' ? 'über' : 'unterhalb von';
-    showToast(`${freshNodes.length} Knoten ${posLabel} ‚${node.text}‘ eingefügt`, {
-      showUndo: true,
-      durationMs: 3500,
-    });
-    await tick();
-    await canvasRef?.centerOnNode(freshNodes[0].id);
+    await pasteMarkdownAtNode(node, activeMode);
   }
 
   async function applyHistoryEntry(
@@ -1205,7 +1232,7 @@
         type="button"
         class="ctx-btn"
         disabled={!canCopySelected}
-        onclick={() => copyInternalSpecificNodes(selectedNodes)}
+        onclick={() => void copyMarkdownNodes(selectedNodes)}
       >
         Kopieren
       </button>
@@ -1213,7 +1240,7 @@
         type="button"
         class="ctx-btn"
         disabled={!canModifySelected}
-        onclick={() => cutSpecificNodes(selectedNonRootNodes)}
+        onclick={() => void cutMarkdownNodes(selectedNonRootNodes)}
       >
         Ausschneiden
       </button>
@@ -1311,10 +1338,10 @@
           class="pop-item"
           onclick={() => {
             popoverState = null;
-            copyInternalSpecificNodes([popNode]);
+            void copyMarkdownNodes([popNode]);
           }}
         >
-          <span class="pop-icon">❐</span><span>Intern kopieren</span>
+          <span class="pop-icon">❐</span><span>Kopieren (Markdown)</span>
         </button>
         <button
           type="button"
@@ -1322,32 +1349,20 @@
           disabled={isPopRoot}
           onclick={() => {
             popoverState = null;
-            cutSpecificNodes([popNode]);
+            void cutMarkdownNodes([popNode]);
           }}
         >
           <span class="pop-icon">✂</span><span>Ausschneiden</span>
         </button>
-        {#if hasInternalClipboard}
-          <button
-            type="button"
-            class="pop-item"
-            onclick={() => {
-              popoverState = null;
-              pasteInternalUnderNode(popNode);
-            }}
-          >
-            <span class="pop-icon">📋</span><span>Einfügen ({internalClipboardNodes.length})</span>
-          </button>
-        {/if}
         <button
           type="button"
           class="pop-item"
           onclick={() => {
             popoverState = null;
-            void exportMarkdownSpecificNode(popNode);
+            void pasteMarkdownAtNode(popNode, 'add-child');
           }}
         >
-          <span class="pop-icon">⬇</span><span>Als Markdown kopieren</span>
+          <span class="pop-icon">📋</span><span>Einfügen (Markdown)</span>
         </button>
         <button
           type="button"
@@ -1357,7 +1372,7 @@
             importTargetNode = popNode;
           }}
         >
-          <span class="pop-icon">📥</span><span>Markdown einfügen</span>
+          <span class="pop-icon">📥</span><span>Markdown-Dialog…</span>
         </button>
         <button
           type="button"
@@ -1390,10 +1405,10 @@
       mode={editModalState.mode}
       targetText={editModalState.node.text}
       isRoot={editModalState.node.id === activeMap.root.id || editModalState.node.id === focusedNode?.id}
-      internalClipboardCount={internalClipboardNodes.length}
+      hasClipboardMarkdown={hasClipboardMarkdown}
       onClose={() => (editModalState = null)}
       onSave={handleSaveNodeEdit}
-      onPasteInternalNodes={handlePasteInternalInModal}
+      onPasteMarkdownNodes={handlePasteMarkdownInModal}
     />
   {/if}
 

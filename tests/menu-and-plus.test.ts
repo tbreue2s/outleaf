@@ -195,7 +195,7 @@ describe('App UI: + button and ... menu items', () => {
     (target.querySelector('.focus-exit-btn') as HTMLButtonElement).click();
     await flush();
 
-    // 6. Kopieren, Einfügen, Markdown-Dialog, Auswählen
+    // 6. Kopieren, Einfügen, Auswählen, and automatic Markdown parsing in create modal
     const targetNode = getNodes().find((n) => n.dataset.nodeId === parentId)!;
     pop = await openMenuFor(targetNode);
     await clickMenuItem(pop, 'Kopieren (Markdown)');
@@ -204,14 +204,30 @@ describe('App UI: + button and ... menu items', () => {
     await clickMenuItem(pop, 'Einfügen (Markdown)');
 
     pop = await openMenuFor(targetNode);
-    await clickMenuItem(pop, 'Markdown-Dialog');
-    expect(target.querySelector('.modal-card')).toBeTruthy();
-    (target.querySelector('button[aria-label="Schließen"]') as HTMLButtonElement).click();
-    await flush();
-
-    pop = await openMenuFor(targetNode);
+    expect(
+      Array.from(pop.querySelectorAll('.pop-item')).some((el) =>
+        el.textContent?.includes('Markdown-Dialog'),
+      ),
+    ).toBe(false);
     await clickMenuItem(pop, 'Auswählen');
     expect(target.querySelector('.bottom-context-bar')).toBeTruthy();
+
+    // Exit multi-select and test pasting Markdown directly in the create sheet
+    (target.querySelector('.bottom-context-bar .ctx-btn.primary') as HTMLButtonElement).click();
+    await flush();
+
+    const refreshedParent = getNodes().find((n) => n.dataset.nodeId === parentId)!;
+    pop = await openMenuFor(refreshedParent);
+    await clickMenuItem(pop, 'Kind');
+    const textarea = target.querySelector('.node-textarea') as HTMLTextAreaElement;
+    expect(textarea).toBeTruthy();
+    textarea.value = 'Geparster Hauptpunkt\n- Unterpunkt A\n  - Detail A1';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    const countBeforeMdInsert = getNodes().length;
+    (target.querySelector('.modal-actions button[type="submit"]') as HTMLButtonElement).click();
+    await flush();
+    expect(getNodes().length).toBe(countBeforeMdInsert + 3);
 
     unmount(app);
     target.remove();

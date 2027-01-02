@@ -6,7 +6,6 @@
   import NewMapModal from './components/NewMapModal.svelte';
   import NodeEditModal, { type NodeEditMode } from './components/NodeEditModal.svelte';
   import SaveFileModal from './components/SaveFileModal.svelte';
-  import SubtreeImportModal from './components/SubtreeImportModal.svelte';
   import { copyTextToClipboard, readTextFromClipboard } from './lib/clipboard';
   import {
     canRemoveFileHandle,
@@ -71,7 +70,6 @@
   let showMapManager = $state(false);
   let saveTargetMap: Mindmap | null = $state(null);
   let deleteTargetMap: Mindmap | null = $state(null);
-  let importTargetNode: TreeNode | null = $state(null);
   let editModalState: { mode: NodeEditMode; node: TreeNode } | null = $state(null);
   let popoverState: { node: TreeNode; left: number; top: number } | null = $state(null);
 
@@ -392,10 +390,33 @@
     const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
     const popW = 240;
-    const popH = 420;
+    const popH = Math.min(540, Math.max(240, vh - 70));
     const left = Math.min(Math.max(12, anchor.x - popW + 24), Math.max(12, vw - popW - 12));
-    const top = Math.min(Math.max(58, anchor.y - 24), Math.max(58, vh - popH - 16));
+    const top = Math.min(Math.max(58, anchor.y - 24), Math.max(58, vh - popH - 12));
     popoverState = { node, left, top };
+  }
+
+  function clampPopoverEl(el: HTMLElement) {
+    requestAnimationFrame(() => {
+      if (!popoverState) return;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const clampedLeft = Math.min(
+        Math.max(12, popoverState.left),
+        Math.max(12, vw - rect.width - 12),
+      );
+      const clampedTop = Math.min(
+        Math.max(58, popoverState.top),
+        Math.max(58, vh - rect.height - 12),
+      );
+      if (
+        Math.abs(clampedLeft - popoverState.left) > 1 ||
+        Math.abs(clampedTop - popoverState.top) > 1
+      ) {
+        popoverState = { ...popoverState, left: clampedLeft, top: clampedTop };
+      }
+    });
   }
 
   function handleClearSelection() {
@@ -607,8 +628,8 @@
     try {
       const nodes = await resolveClipboardMarkdownNodes();
       if (!nodes) {
-        // Fallback: open manual Markdown paste modal so user can paste LLM text with Ctrl+V / long-press
-        importTargetNode = target;
+        showToast('Zwischenablage leer – Text hier einfügen');
+        openNodeEditModal(mode, target);
         return;
       }
 
@@ -633,7 +654,7 @@
       await canvasRef?.centerOnNode(nodes[0].id);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Markdown konnte nicht geparst werden');
-      importTargetNode = target;
+      openNodeEditModal(mode, target);
     }
   }
 
@@ -659,20 +680,40 @@
       return;
     }
 
-    const newNode = createTreeNode(text, [], false);
-    if (activeMode === 'add-child') {
-      pushTreeUndo(`Kind unter „${node.text}“ anlegen`);
-      updateActiveRoot((root) => addChildToNode(root, node.id, newNode));
-    } else if (activeMode === 'add-above') {
-      pushTreeUndo(`Knoten über „${node.text}“ anlegen`);
-      updateActiveRoot((root) => insertNodesAbove(root, node.id, [newNode]));
+    let nodesToInsert: TreeNode[];
+    const trimmed = text.trim();
+    if (lastCopiedSnapshot && trimmed === lastCopiedSnapshot.markdown) {
+      nodesToInsert = lastCopiedSnapshot.nodes.map(cloneTreeWithNewIds);
     } else {
-      pushTreeUndo(`Knoten unterhalb „${node.text}“ anlegen`);
-      updateActiveRoot((root) => addSiblingAfterNode(root, node.id, newNode));
+      try {
+        const inspection = inspectSubtreePaste(text);
+        if (inspection.kind === 'bullets' || inspection.kind === 'heading-with-bullets') {
+          const parsed =
+            inspection.kind === 'heading-with-bullets'
+              ? resolveSubtreeImport(inspection, 'wrap-heading')
+              : resolveSubtreeImport(inspection);
+          nodesToInsert = parsed.map((n) => setSubtreeCollapsed(n, false));
+        } else {
+          nodesToInsert = [createTreeNode(text, [], false)];
+        }
+      } catch {
+        nodesToInsert = [createTreeNode(text, [], false)];
+      }
     }
-    selectedNodeIds = [newNode.id];
+
+    if (activeMode === 'add-child') {
+      pushTreeUndo(`Unter „${node.text}“ einfügen`);
+      updateActiveRoot((root) => appendChildrenToNode(root, node.id, nodesToInsert));
+    } else if (activeMode === 'add-above') {
+      pushTreeUndo(`Über „${node.text}“ einfügen`);
+      updateActiveRoot((root) => insertNodesAbove(root, node.id, nodesToInsert));
+    } else {
+      pushTreeUndo(`Unterhalb „${node.text}“ einfügen`);
+      updateActiveRoot((root) => insertNodesBelow(root, node.id, nodesToInsert));
+    }
+    selectedNodeIds = [nodesToInsert[0].id];
     await tick();
-    await canvasRef?.centerOnNode(newNode.id);
+    await canvasRef?.centerOnNode(nodesToInsert[0].id);
   }
 
   async function handlePasteMarkdownInModal(activeMode: 'add-above' | 'add-below' | 'add-child') {
@@ -1001,20 +1042,6 @@
     }
   }
 
-  function handleImportSubtree(newNodes: TreeNode[]) {
-    if (!activeMap || !importTargetNode) return;
-    const targetId = importTargetNode.id;
-    const targetName = importTargetNode.text;
-    const expandedNodes = newNodes.map((n) => setSubtreeCollapsed(n, false));
-    pushTreeUndo(`Unter „${targetName}“ einfügen`);
-    updateActiveRoot((root) => appendChildrenToNode(root, targetId, expandedNodes));
-    importTargetNode = null;
-    showToast(`${expandedNodes.length} Knoten unter ‚${targetName}‘ eingefügt`, {
-      showUndo: true,
-      durationMs: 3500,
-    });
-  }
-
   function handleGlobalKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && popoverState) {
       popoverState = null;
@@ -1034,7 +1061,6 @@
       showMapManager ||
       saveTargetMap ||
       deleteTargetMap ||
-      importTargetNode ||
       editModalState ||
       popoverState
     ) {
@@ -1315,6 +1341,7 @@
       onclick={() => (popoverState = null)}
     >
       <div
+        {@attach clampPopoverEl}
         class="node-popover"
         role="menu"
         aria-label="Aktionen für {popNode.text}"
@@ -1417,17 +1444,6 @@
           type="button"
           class="pop-item"
           onclick={() => {
-            const target = popNode;
-            popoverState = null;
-            importTargetNode = target;
-          }}
-        >
-          <span class="pop-icon">📥</span><span>Markdown-Dialog…</span>
-        </button>
-        <button
-          type="button"
-          class="pop-item"
-          onclick={() => {
             const targetId = popNode.id;
             popoverState = null;
             selectedNodeIds = [targetId];
@@ -1476,14 +1492,6 @@
     <NewMapModal
       onClose={() => (showNewMapModal = false)}
       onCreate={handleCreateMap}
-    />
-  {/if}
-
-  {#if importTargetNode}
-    <SubtreeImportModal
-      targetNode={importTargetNode}
-      onClose={() => (importTargetNode = null)}
-      onImport={handleImportSubtree}
     />
   {/if}
 
@@ -1763,7 +1771,7 @@
   .node-popover {
     position: fixed;
     width: 240px;
-    max-height: calc(100vh - 80px);
+    max-height: calc(100dvh - 70px);
     overflow-y: auto;
     padding: 6px;
     border-radius: 16px;

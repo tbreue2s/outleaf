@@ -110,6 +110,7 @@
   let hoverExpandTimer: ReturnType<typeof setTimeout> | null = null;
   let hoveredCollapsedId: string | null = null;
   const tempExpandedIds = new Set<string>();
+  let lastTempExpandAnchor: { nodeId: string; x: number; y: number } | null = null;
 
   let edgeScrollFrame: number | null = null;
   let edgeScrollVx = 0;
@@ -252,6 +253,7 @@
   }
 
   function restoreTempExpanded(keepTargetAndAncestorsId: string | null) {
+    lastTempExpandAnchor = null;
     pruneTempExpanded(keepTargetAndAncestorsId);
     tempExpandedIds.clear();
   }
@@ -323,16 +325,31 @@
     return null;
   }
 
-  function updateDropTargetFromCoords(clientX: number, clientY: number) {
+  function updateDropTargetFromCoords(
+    clientX: number,
+    clientY: number,
+    userMovedPointer = false,
+  ) {
     if (!dragState) return;
     const dragIds = new Set(dragState.nodeIds);
+
+    const canPruneAnchor =
+      userMovedPointer &&
+      (!lastTempExpandAnchor ||
+        Math.hypot(clientX - lastTempExpandAnchor.x, clientY - lastTempExpandAnchor.y) > 14);
+
+    if (canPruneAnchor && lastTempExpandAnchor) {
+      lastTempExpandAnchor = null;
+    }
 
     const between = findBetweenTarget(clientX, clientY, dragIds);
     if (between) {
       dragState.betweenTarget = between;
       dragState.dropTargetId = null;
       clearHoverExpandTimer();
-      pruneTempExpanded(between.parentId);
+      if (canPruneAnchor) {
+        pruneTempExpanded(between.parentId);
+      }
       return;
     }
 
@@ -353,7 +370,9 @@
     }
 
     dragState.dropTargetId = foundId;
-    pruneTempExpanded(foundId);
+    if (canPruneAnchor) {
+      pruneTempExpanded(foundId);
+    }
 
     if (foundId) {
       const hoveredNode = findNodeById(root, foundId);
@@ -365,6 +384,11 @@
           hoverExpandTimer = setTimeout(() => {
             if (dragState?.hasDragged && dragState.dropTargetId === targetId) {
               tempExpandedIds.add(targetId);
+              lastTempExpandAnchor = {
+                nodeId: targetId,
+                x: dragState.clientX,
+                y: dragState.clientY,
+              };
               onTempExpandNode(targetId, false);
             }
             hoverExpandTimer = null;
@@ -668,7 +692,7 @@
           }
         }
         if (dragState.hasDragged) {
-          updateDropTargetFromCoords(e.clientX, e.clientY);
+          updateDropTargetFromCoords(e.clientX, e.clientY, dx !== 0 || dy !== 0);
           updateEdgeScrollVelocity(e.clientX, e.clientY);
         }
         return;
